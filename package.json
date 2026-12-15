@@ -1,0 +1,10 @@
+{
+  "name": "codex-status-lite",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight standalone statusline injector for Codex Desktop (tok/s, cache hit, context usage); no Codex++.",
+  "scripts": {
+    "start": "node daemon.mjs"
+  }
+}

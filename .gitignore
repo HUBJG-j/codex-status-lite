@@ -1,0 +1,44 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+build/
+.build/
+out/
+target/
+bin/
+obj/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets, Credentials & Personal Data
+.env
+.env.*
+!.env.example
+!.env.sample
+*secret*
+*credential*
+*.pem
+*.key
+*.pfx
+*.p12
+argon-writer.json
+vault/
+
+# Temporary, Backups & Oversized Media
+*.log
+*.tmp
+*.temp
+*.bak
+*.bak-*
+*.disabled
+*.orig
+*.rej
+*.zip
+*.7z
+*.rar
+*.apk
+*.mp4
+*.mov
+*.mkv
