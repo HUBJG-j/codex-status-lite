@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 
 const HOME = os.homedir();
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, '.codex');
@@ -11,7 +12,9 @@ const INDEX_FILE = path.join(CODEX_HOME, 'session_index.jsonl');
 const APP_DIR = path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'CodexStatusLite');
 const PID_FILE = path.join(APP_DIR, 'daemon.pid');
 const LOG_FILE = path.join(APP_DIR, 'daemon.log');
-const PORTS = [9229, 9230, 9231, 9232, 9233];
+const PORTS = [9229, 9230, 9231, 9232, 9233, 12123];
+const discoveredPorts = new Set();
+let lastDiscoveryAt = 0;
 const POLL_MS = 1000;
 const INJECT_ID = 'cx-lite-statusline';
 const TAIL_BYTES = 2 * 1024 * 1024;
@@ -51,8 +54,38 @@ function httpJson(url, timeout) {
   });
 }
 
+function discoverCodexDebugPorts() {
+  if (Date.now() - lastDiscoveryAt < 30000) return;
+  lastDiscoveryAt = Date.now();
+  try {
+    const ps = "Get-CimInstance Win32_Process -Filter \"Name='ChatGPT.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }";
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    for (const line of out.split(/\r?\n/)) {
+      const re = /--remote-debugging-port=(\d+)/g;
+      let m;
+      while ((m = re.exec(line))) {
+        const port = Number(m[1]);
+        if (Number.isInteger(port) && port > 0 && port < 65536) discoveredPorts.add(port);
+      }
+    }
+  } catch {}
+}
+
 async function findCodexTarget() {
-  for (const port of PORTS) {
+  let ports = Array.from(new Set([...PORTS, ...discoveredPorts]));
+  for (const port of ports) {
+    try {
+      const res = await httpJson('http://127.0.0.1:' + port + '/json', 600);
+      if (res.status !== 200 || !Array.isArray(res.json)) continue;
+      const target = res.json.find((item) => item && item.type === 'page'
+        && typeof item.url === 'string' && item.url.startsWith('app://-/')
+        && typeof item.webSocketDebuggerUrl === 'string');
+      if (target) return { port, target };
+    } catch {}
+  }
+  discoverCodexDebugPorts();
+  const extra = Array.from(discoveredPorts).filter((port) => !PORTS.includes(port));
+  for (const port of extra) {
     try {
       const res = await httpJson('http://127.0.0.1:' + port + '/json', 600);
       if (res.status !== 200 || !Array.isArray(res.json)) continue;
