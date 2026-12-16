@@ -251,6 +251,8 @@ class SessionTracker {
   constructor(file) {
     this.file = file;
     this.offset = 0;
+    this.snapshot = this.total = null;
+    this.speeds = [];
     this.partial = '';
     this.lastInputTs = null;
     this.lastUsage = null;
@@ -261,6 +263,8 @@ class SessionTracker {
   }
   init() {
     this.offset = 0;
+    this.snapshot = this.total = null;
+    this.speeds = [];
     this.partial = '';
     this.lastInputTs = null;
     this.lastUsage = null;
@@ -319,6 +323,16 @@ class SessionTracker {
     if (r.type === 'event_msg' && p.type === 'token_count' && p.info && Number.isFinite(p.info.model_context_window)) {
       this.contextWindow = Number(p.info.model_context_window);
     }
+    if (r.type === 'event_msg' && p.type === 'token_count' && Number.isFinite(ts)) {
+      const limits = p.rate_limits;
+      if (limits?.limit_id === 'codex') {
+        const windows = [limits.primary, limits.secondary].filter(Boolean);
+        this.snapshot = { ts, windows: windows.map(w => ({
+          minutes: w.window_minutes, used: w.used_percent, reset: w.resets_at
+        })) };
+      }
+      if (p.info?.total_token_usage) this.total = p.info.total_token_usage;
+    }
     if (r.type === 'response_item') {
       if (p.type === 'message' && p.role === 'user' && Number.isFinite(ts)) this.lastInputTs = ts;
       else if ((p.type === 'custom_tool_call_output' || p.type === 'function_call_output') && Number.isFinite(ts)) this.lastInputTs = ts;
@@ -340,6 +354,7 @@ class SessionTracker {
         reasoning_output_tokens: Number(u.reasoning_output_tokens) || 0,
         total_tokens: Number(u.total_tokens) || 0,
       };
+      if (tps != null) this.speeds = [...this.speeds.slice(-11), tps];
       this.lastTps = tps;
       this.lastModel = p.model || null;
       this.lastInputTs = null;
@@ -395,35 +410,80 @@ function buildStats(title) {
   if (!file) return { ok: false, title };
   const tracker = getTracker(file);
   const stats = tracker.stats();
-  return Object.assign({ ok: true, title }, stats);
+  return { ...stats, fallback: !id, snapshot: tracker.snapshot, total: tracker.total, speeds: tracker.speeds };
+}
+
+function quota(snapshot, minutes, now) {
+  const w = snapshot?.windows.find(x => x.minutes === minutes);
+  if (!w || !Number.isFinite(w.used) || w.used < 0 || w.used > 100) return ['--', '暂无数据'];
+  const reset = w.reset * 1000;
+  if (!Number.isFinite(reset) || reset <= now) return ['--', '等待刷新'];
+  const left = +(100 - w.used).toFixed(1);
+  const time = new Date(reset).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  return [left + '%', time + ' 重置', left];
+}
+
+function render(s, id) {
+  const roots = [...document.querySelectorAll('[data-codex-composer-root]')];
+  const root = roots.find(r => r.clientWidth > 120 && r.clientHeight) || roots[0];
+  if (!root) return 'no-composer';
+  let el = document.getElementById(id);
+  if (!el?.matches('details')) {
+    el?.remove();
+    el = document.createElement('details');
+    el.id = id;
+    el.style.cssText = 'width:100%;box-sizing:border-box;padding:3px 16px 6px;font:12px/1.65 system-ui;font-variant-numeric:tabular-nums;color:inherit';
+    const head = document.createElement('summary');
+    head.style.cssText = 'cursor:pointer;opacity:.85;user-select:none;overflow-wrap:anywhere';
+    head.title = '用量与速度监控 · 点击查看重置时间和会话统计';
+    const body = document.createElement('div');
+    body.style.cssText = 'margin-top:5px;padding:10px 14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:12px;max-height:30vh;overflow:auto;white-space:pre-line';
+    el.append(head,body);
+  }
+  if (el.parentElement !== root) root.append(el);
+  const [head,body] = el.children;
+  const fmt = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '--';
+  const pct = n => n == null ? '--' : n.toFixed(1) + '%';
+  const [a,b] = s.quotas;
+  const speed = s.tps == null ? '--' : s.tps.toFixed(1);
+  const label = [s.fallback ? '最近活跃' : '', '⚡ ' + speed + ' tok/s', '5h 剩余 ' + a[0], '周剩余 ' + b[0], '缓存 ' + pct(s.cache), '上下文 ' + pct(s.ctxPct), '输出 ' + fmt(s.out)].filter(Boolean).join(' · ');
+  if (head.textContent !== label) head.textContent = label;
+  const key = JSON.stringify(s);
+  if (el.monitorKey === key) return 'ok';
+  el.monitorKey = key;
+  const speeds = s.speeds || [];
+  const peak = Math.max(1,...speeds);
+  const trend = speeds.map(x => '▁▂▃▄▅▆▇█'[Math.round(7*x/peak)]).join('');
+  const updated = s.snapshot ? new Date(s.snapshot.ts).toLocaleString('zh-CN') : '暂无快照';
+  body.replaceChildren('用量与速度监控   /   ' + (s.fallback ? '最近活跃会话（未匹配标题）' : '当前会话') + '  ·  ' + (s.model || '--'));
+  for (const [name,q] of [['5 小时',a],['每周',b]]) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+    row.append(name + ' 剩余 ' + q[0]);
+    if (q[2] != null) {
+      const bar = document.createElement('progress');
+      bar.max = 100;
+      bar.value = q[2];
+      bar.style.cssText = 'flex:1;min-width:50px;height:8px;accent-color:' + (q[2] <= 15 ? '#e59436' : '#16a589');
+      row.append(bar);
+    }
+    row.append(q[1]);
+    body.append(row);
+  }
+  body.append([
+    '额度记录  ' + updated + '（切换账号后以新请求为准）',
+    '最近 ' + speeds.length + ' 次测速  ' + trend + (speeds.length ? '   均速 ' + (speeds.reduce((a,b)=>a+b,0)/speeds.length).toFixed(1) + ' tok/s' : ''),
+    '上次调用  输入 ' + fmt(s.input) + '   其中缓存 ' + fmt(s.cached) + '   输出 ' + fmt(s.out),
+    '上下文估算  ' + fmt(s.ctxUsed) + ' / ' + fmt(s.ctxMax),
+    '会话累计  输入 ' + fmt(s.total?.input_tokens) + '   输出 ' + fmt(s.total?.output_tokens) + '   合计 ' + fmt(s.total?.total_tokens),
+    '速度为输出量 ÷ 请求耗时，含首字等待。'
+  ].join('\n'));
+  return 'ok';
 }
 
 function buildPageScript(stats) {
-  const data = JSON.stringify(stats || { ok: false });
-  const id = INJECT_ID;
-  return '(function(){'
-    + 'var s=' + data + ';'
-    + "var roots=Array.prototype.slice.call(document.querySelectorAll('[data-codex-composer-root]'));"
-    + "var root=roots.filter(function(r){var b=r.getBoundingClientRect();return b.width>120&&b.height>0;})[0]||roots[0];"
-    + "if(!root) return 'no-composer';"
-    + "var el=document.getElementById('" + id + "');"
-    + "if(!el){el=document.createElement('div');el.id='" + id + "';el.setAttribute('role','status');el.setAttribute('aria-label','Codex 用量状态栏');el.style.cssText='box-sizing:border-box;width:100%;display:flex;align-items:center;gap:14px;padding:4px 38px 6px 38px;margin:0;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.62;color:inherit;user-select:none;flex-wrap:nowrap;';}"
-    + "if(el.parentElement!==root) root.appendChild(el);"
-    + "function fmtK(n){if(n==null||!isFinite(n))return '--';if(n>=1000000)return (n/1000000).toFixed(1)+'M';if(n>=1000)return (n/1000).toFixed(1)+'k';return String(Math.round(n));}"
-    + "var has=s&&s.ok&&(s.tps!=null||s.cache!=null||s.ctxPct!=null||s.out!=null);"
-    + "var text,tip;"
-    + "if(!has){text='⚡ 等待用量数据…';tip='Codex 用量状态栏：尚未读到本会话已完成的模型用量';}"
-    + "else{var p=[];"
-    + "p.push('⚡ '+(s.tps!=null?(s.tps>=100?Math.round(s.tps):s.tps.toFixed(1))+' tok/s':'-- tok/s'));"
-    + "p.push('缓存 '+(s.cache!=null?s.cache.toFixed(1)+'%':'--'));"
-    + "p.push('上下文 '+(s.ctxPct!=null?(s.ctxPct>=99?Math.round(s.ctxPct):s.ctxPct.toFixed(s.ctxPct<10?1:0))+'%':'--')+(s.ctxUsed!=null&&s.ctxMax!=null?' ('+fmtK(s.ctxUsed)+'/'+fmtK(s.ctxMax)+')':''));"
-    + "p.push('输出 '+(s.out!=null?fmtK(s.out)+' tok':'--'));"
-    + "text=p.join(' · ');"
-    + "tip='最近一次模型输出: '+(s.out!=null?s.out+' tok':'--')+'\\n缓存命中率: '+(s.cache!=null?s.cache.toFixed(1)+'%':'--')+'\\n上下文占用: '+(s.ctxPct!=null?s.ctxPct.toFixed(1)+'%':'--')+' ('+fmtK(s.ctxUsed)+' / '+fmtK(s.ctxMax)+')\\n模型: '+(s.model||'--')+'\\n吞吐口径: 输出 tokens ÷ 本轮生成耗时(含首字延迟)';"
-    + "}"
-    + "if(el.textContent!==text) el.textContent=text; el.title=tip;"
-    + "return document.title;"
-    + '})()';
+  const quotas = [300,10080].map(m => quota(stats.snapshot,m,Date.now()));
+  return '(' + render.toString() + ')(' + JSON.stringify({...stats, quotas}) + ',' + JSON.stringify(INJECT_ID) + ')';
 }
 
 async function tick() {
@@ -491,4 +551,5 @@ function main() {
   loop();
 }
 
-main();
+export { quota, SessionTracker, buildPageScript };
+if (import.meta.main) main();

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {quota, SessionTracker, buildPageScript} from './daemon.mjs';
+const t = new SessionTracker('');
+const feed = (type,payload,ms=1000)=>t.feedLine(JSON.stringify({type,payload,timestamp:new Date(ms).toISOString()}));
+feed('event_msg',{type:'user_message'});
+feed('token_usage_record',{usage:{input_tokens:100,cached_input_tokens:80,output_tokens:30}},3000);
+const limits = {limit_id:'codex',primary:{window_minutes:300,used_percent:29,resets_at:10},secondary:{window_minutes:10080,used_percent:100,resets_at:20}};
+feed('event_msg',{type:'token_count',rate_limits:limits,info:{total_token_usage:{total_tokens:130}}});
+feed('event_msg',{type:'token_count',rate_limits:null});
+assert.equal(t.stats().tps,15);
+assert.equal(t.stats().cache,80);
+assert.equal(t.total.total_tokens,130);
+assert.equal(quota(t.snapshot,300,5000)[0],'71%');
+assert.equal(quota(t.snapshot,300,10000)[0],'--');
+assert.equal(quota(t.snapshot,10080,10000)[0],'0%');
+assert.equal(quota(null,300,1000)[0],'--');
+assert.equal(new Function('document','return '+buildPageScript(t.stats()))({querySelectorAll:()=>[]}), 'no-composer');
+console.log('monitor checks passed');

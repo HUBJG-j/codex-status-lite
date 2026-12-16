@@ -19,3 +19,6 @@ node "$env:LOCALAPPDATA/Programs/CodexStatusLite/uninstall.mjs" --remove-files
 
 ## 显示位置的 DOM 锚点
 `[data-codex-composer-root]`（Codex Desktop 26.1212 实测），注入元素 id 为 `cx-lite-statusline`。
+
+## 1.1 用量与速度监控（Node 24.2+）
+点击状态栏展开或收起。5 小时、周额度为该对话最后上报的剩余百分比，过重置时间后显示 --，等待下一次上报。切换账号后请先发起新请求。标题匹配失败时使用最近活跃日志，不代表当前对话。速度图取日志尾部最近 12 个有效样本，均速为算术平均。运行 node test.mjs 检查计算。
