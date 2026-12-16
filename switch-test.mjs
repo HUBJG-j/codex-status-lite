@@ -35,7 +35,7 @@ function scenario(initial='A',enabled=true) {
       data.attempts.push(id);
       if (data.failed) throw Error('busy');
       if (data.wrongOwner) return quota('outside',1,now);
-      const result=quota(id,31,now);
+      const result=quota(id,id==='A'?12:id==='B'?31:47,now);
       data.fetched.set(id,result);
       return result;
     }
@@ -58,8 +58,13 @@ function scenario(initial='A',enabled=true) {
   data.active='B';
   now+=4000;
   await Promise.all([source.refresh(),source.refresh(),source.refresh()]);
-  assert.deepEqual(data.attempts,['B']);
+  assert.deepEqual(data.attempts,['B','A']);
   assert.equal(source.accounts[0].id,'B');
+  assert.equal(source.accounts.find(a=>a.id==='A').quota.data.hourly.remainingPercent,12);
+  assert.equal(source.switches.last.incoming,1);
+  assert.equal(source.switches.last.outgoing,1);
+  assert.equal(source.switches.last.refreshed,2);
+  assert.equal(source.switches.report.events,1);
   assert.equal(source.accounts[0].quota.data.hourly.remainingPercent,31);
   assert.equal(source.switches.last.state,'refreshed');
   assert.equal(source.gate.reason,'account-switch');
@@ -71,7 +76,7 @@ function scenario(initial='A',enabled=true) {
   assert.equal(choosePetQuota(old,{...handoff,at:now-61000},now,()=>'-').primary,null);
   assert.doesNotMatch(JSON.stringify(handoff),/accountId|email|session|boundId/);
   await step(18000);
-  assert.deepEqual(data.attempts,['B']);
+  assert.deepEqual(data.attempts,['B','A']);
   data.active='A';
   await step();
   data.active='B';
@@ -96,22 +101,22 @@ function scenario(initial='A',enabled=true) {
   assert.deepEqual(data.attempts,[],'different concurrent conversations are not transitions');
   data.usage.push(route('s1','C'),route('s2','C'));
   await step();
-  assert.deepEqual(data.attempts,['C']);
+  assert.deepEqual(data.attempts,['C','A','B']);
   assert.equal(source.switches.report.last.kind,'api');
-  assert.equal(displaySnapshot(source,now).hourly.remaining,181);
+  assert.equal(displaySnapshot(source,now).hourly.remaining,90);
   assert.equal(displaySnapshot(source,now).weekly.remaining,270);
   data.usage.push(route('s1','outside'));
   await step();
   data.members=members.map(m=>({...m,paused:m.accountId==='B'}));
   data.usage.push(route('s1','B'));
   await step();
-  assert.deepEqual(data.attempts,['C']);
+  assert.deepEqual(data.attempts,['C','A','B']);
   data.usage=[route('s1','A',now-600000)];
   await step();
-  assert.deepEqual(data.attempts,['C'],'a log truncation does not replay old requests');
+  assert.deepEqual(data.attempts,['C','A','B'],'a log truncation does not replay old requests');
   data.usage.push(route('s1','C'));
   await step();
-  assert.deepEqual(data.attempts,['C'],'suppressed repeat on same account');
+  assert.deepEqual(data.attempts,['C','A','B'],'suppressed repeat on same account');
 }
 {
   const {source,data,step}=scenario();
@@ -119,14 +124,14 @@ function scenario(initial='A',enabled=true) {
   data.usage=[route('s','B',now-10000)];
   data.active=api;
   await step();
-  assert.deepEqual(data.attempts,[],'API mode itself is not an account');
+  assert.deepEqual(data.attempts,['A'],'leaving direct refreshes A, not the API sentinel');
   data.usage.push(route('s','B'));
   await step();
-  assert.deepEqual(data.attempts,['B']);
+  assert.deepEqual(data.attempts,['A','B']);
   data.active='C';
   await step();
   assert.equal(source.boundId,'C');
-  assert.deepEqual(data.attempts,['B','C']);
+  assert.deepEqual(data.attempts,['A','B','C']);
 }
 {
   const {data,step}=scenario();
@@ -134,7 +139,7 @@ function scenario(initial='A',enabled=true) {
   data.active=api;
   data.usage=[route('after-switch','C',now+1800)];
   await step();
-  assert.deepEqual(data.attempts,['C']);
+  assert.deepEqual(data.attempts,['C','A']);
 }
 {
   const {data,step}=scenario(api,false);
@@ -187,4 +192,100 @@ function scenario(initial='A',enabled=true) {
   await c.refreshQuota('B');
   assert.deepEqual(args,[['account','quota','codex','B','--json'],['account','quota','codex','B','--refresh','--json']]);
 }
-console.log('OK: target-only direct/API switch, first route, duplicate suppression, freshness, no startup/network replay, failures and independent viewer');
+{
+  const {source,data,step}=scenario(api);
+  data.usage=[route('first','A',now-3000),route('second','A',now-2000)];
+  await step();
+  data.usage.push(route('first','B'),route('second','C'));
+  await step();
+  assert.deepEqual(data.attempts,['B','C','A'],'shared outgoing account is queried once');
+  assert.equal(source.switches.last.outgoing,1);
+  assert.equal(source.switches.last.incoming,2);
+  assert.equal(source.switches.last.targets,3);
+  assert.equal(source.switches.last.refreshed,3);
+  assert.equal(source.switches.events,2);
+  assert.equal(displaySnapshot(source,now).hourly.remaining,90);
+  assert.equal(source.accounts.find(a=>a.id==='outside').quota.data.hourly.remainingPercent,75);
+}
+{
+  const {source,data,step}=scenario(api);
+  data.usage=[route('one','A',now-5000)];
+  await step();
+  data.usage.push(route('one','B',now-2000),route('one','C',now-1000));
+  await step();
+  assert.equal(source.switches.events,2);
+  assert.equal(data.attempts.length,3);
+  assert.deepEqual([...data.attempts].sort(),['A','B','C']);
+}
+{
+  const {source,data,step}=scenario(api);
+  data.usage=[route('one','A',now-1000)];
+  data.fetched.set('A',quota('A',99,now-15000));
+  data.fetched.set('B',quota('B',81,now));
+  await step();
+  data.usage.push(route('one','B'));
+  await step();
+  assert.deepEqual(data.attempts,['A'],'outgoing pre-consumption cache is not final');
+  assert.equal(source.switches.last.cached,1);
+  assert.equal(source.switches.last.refreshed,1);
+  assert.equal(source.accounts.find(x=>x.id==='A').quota.data.hourly.remainingPercent,12);
+}
+{
+  const {data,step,source}=scenario(api);
+  data.usage=[route('chat','A',now-3000)];
+  await step();
+  data.members=members.map(m=>({...m,paused:m.accountId==='A'}));
+  data.usage.push(route('chat','B'));
+  await step();
+  assert.deepEqual(data.attempts,['B'],'no extra request for paused departing member');
+  assert.equal(source.switches.last.outgoing,0);
+}
+{
+  const {data,step,source,cli}=scenario();
+  await step();
+  data.active='B';
+  const refresh=cli.refreshQuota;
+  cli.refreshQuota=async id=>{
+    if (id==='A') throw Error('offline');
+    return refresh(id);
+  };
+  await step();
+  assert.equal(source.switches.last.state,'failed');
+  assert.equal(source.switches.last.refreshed,1);
+  assert.equal(source.switches.last.failed,1);
+  assert.equal(source.accounts[0].id,'B');
+  assert.equal(source.accounts[0].quota.data.hourly.remainingPercent,31);
+  assert.equal(source.accounts.find(a=>a.id==='A').quota.data.hourly.remainingPercent,75);
+  assert.equal(displaySnapshot(source,now).hourly.remaining,31);
+}
+{
+  const {data,step}=scenario(api);
+  data.usage=[route('chat','B',now-1000)];
+  await step();
+  data.active='C';
+  await step();
+  assert.deepEqual(data.attempts,['C','B'],'leaving API mode with a single recent owner');
+}
+{
+  const {data,step}=scenario(api);
+  data.usage=[route('chat-1','A',now-1000),route('chat-2','B',now-800)];
+  await step();
+  data.active='C';
+  await step();
+  assert.deepEqual(data.attempts,['C'],'do not guess the prior owner for ambiguous mode changes');
+}
+{
+  const {source,data,cli,step}=scenario(api);
+  const old=quota('A',93,now-18000);
+  data.usage=[route('one','A',now-1000)];
+  data.fetched.set('A',old);
+  data.fetched.set('B',quota('B',78,now));
+  await step();
+  data.usage.push(route('one','B'));
+  cli.refreshQuota=async()=>old;
+  await step();
+  assert.equal(source.switches.last.state,'failed','stale pre-request result must not be called refreshed');
+  assert.equal(source.switches.last.cached,1);
+  assert.equal(source.switches.last.failed,1);
+}
+console.log('OK: incoming and outgoing direct/API balances, shared accounts, rapid changes, fresh cache, paused members, failures, no startup replay');

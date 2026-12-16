@@ -122,13 +122,16 @@ try {
   await frame.locator('#cx-mask').click();
   await pump(750);
   monitor.source.boundId='account2';
+  monitor.source.switches={last:{kind:'direct',state:'refreshed',incoming:1,outgoing:1,targets:2,at:Date.now()}};
   monitor.source.revision++;
   await frame.locator('.pill-tab').first().click();
   await pump(2350);
   assert.equal(await top.locator('.cockpit-multi-account:visible').count(),6);
   assert.match(await top.locator('.cockpit-multi-account').first().innerText(),/工作账号 3/);
   assert.equal(await top.locator(':scope > :last-child').getAttribute('data-mode'),'direct');
+  assert.match(await frame.locator('#cx-sync').innerText(),/切入、切出账号额度已更新/);
   await report('direct');
+  delete monitor.source.switches;
   monitor.source.boundId='__api_service__';
   monitor.source.members=[];
   monitor.source.revision++;

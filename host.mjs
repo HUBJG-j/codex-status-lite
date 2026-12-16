@@ -200,10 +200,11 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
           accounts.textContent='Cockpit · '+info.count+' 账号';
           const times='额度 '+time(info.quotaAt)+'  ·  用量 '+time(info.historyAt);
           const recent=info.switchRefresh;
+          const scope=recent?.incoming && recent.outgoing?'切入、切出':recent?.outgoing?'切出':'切入';
           const switchMessage=recent && Date.now()-recent.at<30000 ? ({
-            refreshed:'已刷新切入账号额度', 'fresh-cache':'切入账号额度已是最新',
-            refreshing:'正在刷新切入账号额度', failed:'切入账号刷新失败 · 暂用缓存',
-            coalesced:'切换频繁 · 已合并刷新'
+            refreshed:scope+'账号额度已更新', 'fresh-cache':scope+'账号额度已是最新',
+            refreshing:'正在检查'+scope+'账号额度', failed:'切换刷新未全部成功 · 暂用缓存',
+            coalesced:'已合并重复的额度查询',superseded:'账号已再次变化'
           })[recent.state] : '';
           status.textContent=info.issue||switchMessage||times;
           status.style.color=info.issue||(switchMessage&&recent?.state==='failed')?'#c47719':'';
