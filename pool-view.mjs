@@ -27,7 +27,11 @@ export function arrangePool(parent,list,rows,pool,patch,original) {
       if (member) {
         tag.dataset.tone=member.tone;
         tag.textContent=(poolMode?'':'API · ')+(member.recent?'本会话最近 · ':'')+member.reason;
-        tag.title='Cockpit API 服务成员'+(member.recent?' · 本会话最近一次成功请求':'')+' · '+member.reason;
+        const reset=member.recoveryAt?new Date(member.recoveryAt).toLocaleString('zh-CN',{
+          month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'
+        }):'';
+        tag.title='Cockpit API 服务成员'+(member.recent?' · 本会话最近一次成功请求':'')+' · '+member.reason+
+          (reset?' · 预计恢复 '+reset:'');
       }
     }
   };

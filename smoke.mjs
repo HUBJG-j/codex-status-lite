@@ -32,6 +32,8 @@ try {
     points:Array.from({length:48},(_,j)=>[now-(48-j)*600000,100-2*j,100-j]),
     quota:{status:'available',updatedAt:now,data:{hourly:{remainingPercent:[43,0,100,25,58,88][i],resetAt:now+3700000*(i+1)},
       weekly:{remainingPercent:91-i*10,resetAt:now+120000000}}}}));
+  // An exhausted account with an earlier reset is intentionally listed last.
+  accounts[4].quota.data.hourly={remainingPercent:0,resetAt:now+900000};
   const live=usage.filter(r=>r.id===thread).map((r,i)=>({id:thread,model:r.model,at:r.ts*1000+5,
     input:r.input-r.cached,cached:r.cached,out:r.output,total:r.input+r.output,tps:26+i%11,duration:r.output/(26+i%11),turn:Math.floor(i/5)}));
   const tracker={calls:live,contextWindow:128000,running:true,lastEvent:now};
@@ -67,6 +69,9 @@ try {
   await hoverApi.click();
   await pump(360);
   assert.equal(await frame.locator('#cx-hover .cx-api-children .cockpit-multi-account:visible').count(),5);
+  const labels=scope=>scope.locator('.cx-api-children .cockpit-multi-email').allTextContents();
+  const ids=(...numbers)=>numbers.map(n=>'工作账号 '+n);
+  assert.deepEqual(await labels(frame.locator('#cx-hover')),ids(1,3,5,2,4));
   await report('hover-expanded');
   await cap.click();
   await pump(660);
@@ -81,13 +86,21 @@ try {
   assert.equal(await top.locator('.cx-api-children .cockpit-multi-account:visible').count(),5);
   assert.match(await top.innerText(),/已暂停/);
   assert.match(await top.innerText(),/本会话最近/);
+  assert.deepEqual(await labels(top),ids(1,3,5,2,4));
+  assert.match(await top.locator('.cx-api-children .cx-member-status').nth(2).getAttribute('title'),/预计恢复/);
   await report('expanded');
+  // Exhaust the recent account, restore another and keep the submenu open.
+  accounts[0].quota.data.hourly={remainingPercent:0,resetAt:now+7200000};
+  accounts[0].quota.data.weekly={remainingPercent:0,resetAt:now+86400000};
+  accounts[1].quota.data.hourly.remainingPercent=65;
   monitor.source.native={labels:['PLUS','5','5h','43%','周','332%'],health:{available:2,total:5,cooling:3}};
   monitor.source.revision++;
   await frame.locator('button[aria-label="刷新数据"]').first().click();
   await pump(800);
   assert.match(await top.innerText(),/332%/);
   assert.match(await top.innerText(),/冷却 3/);
+  assert.deepEqual(await labels(top),ids(2,3,5,1,4));
+  await report('reordered');
   assert.equal(await top.locator('.cx-api-toggle').getAttribute('aria-expanded'),'true');
   await top.locator('.cx-api-toggle').click();
   const nav=await frame.locator('button:visible').evaluateAll(list=>list.slice(0,16).map(b=>[b.className,b.innerText,b.getAttribute('aria-label')]));
@@ -116,6 +129,7 @@ try {
   await accountRoot.locator('.cx-api-toggle').click();
   await pump(300);
   assert.equal(await accountRoot.locator('.cx-api-children .account-card-email').count(),5);
+  assert.deepEqual(await accountRoot.locator('.cx-api-children .account-card-email').allTextContents(),ids(2,3,5,1,4));
   await frame.locator('#cx-mask').click();
   await pump(850);
   assert.doesNotMatch(await accountRoot.innerText(),/工作账号/);

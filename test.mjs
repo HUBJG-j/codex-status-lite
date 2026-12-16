@@ -100,6 +100,36 @@ try {
   assert.equal(lost.pool.missing,1);
   assert.equal(lost.ordered.filter(x=>x.member).length,3);
   assert.equal(parsePoolGroups(['PLUS','5','5h','51%','周','339%','PRO','1','5h','20%','周','77%']).length,2);
+  // Sort using the blocking window only, not the first reset of any window.
+  const member=(id,h,w,hMinutes,wMinutes)=>({id,email:id,subscriptionTier:'Plus',points:[],
+    quota:{status:'available',updatedAt:now,data:{
+      hourly:{remainingPercent:h,resetAt:hMinutes==null?0:now+hMinutes*60000},
+      weekly:{remainingPercent:w,resetAt:wMinutes==null?0:now+wMinutes*60000}
+    }}});
+  const group=[
+    member('both-empty',0,0,1,65),member('paused',80,40,2,4),
+    member('unknown-clock',0,80,null,9),member('week-empty',60,0,1,18),
+    member('outside',0,0,1,2),member('usable',1,5,90,10),
+    member('hour-empty',0,75,6,500),member('unknown',null,80,4,20),
+    member('usable-recent',90,10,8,15),member('expired',0,45,-1,27),
+    member('tie',0,90,6,11),member('both-reverse',0,0,28,4)
+  ];
+  const entries=group.filter(a=>a.id!=='outside').map(a=>({accountId:a.id,paused:a.id==='paused'}));
+  const byRecent=id=>preparePool(group,entries,null,'__api_service__',id,now).ordered;
+  const order=byRecent('both-empty');
+  assert.deepEqual(order.filter(a=>a.member).map(a=>a.id),
+    ['usable','usable-recent','hour-empty','tie','week-empty','both-reverse','both-empty',
+     'unknown-clock','unknown','expired','paused']);
+  assert.equal(order.find(a=>a.id==='both-empty').member.recoveryAt,now+65*60000);
+  assert.equal(order.find(a=>a.id==='both-reverse').member.recoveryAt,now+28*60000);
+  assert.equal(order.find(a=>a.id==='expired').member.recoveryAt,null);
+  assert.equal(byRecent('usable-recent')[0].id,'usable-recent');
+  assert.equal(byRecent('tie')[2].id,'tie');
+  assert.equal(preparePool(group,entries,null,'week-empty',null,now).ordered[0].id,'week-empty');
+  assert.equal(group[0].id,'both-empty','sorting must not mutate the Cockpit list');
+  group[0].quota.data.hourly.remainingPercent=100;
+  group[0].quota.data.weekly.remainingPercent=100;
+  assert.equal(byRecent('both-empty')[0].id,'both-empty','restored balances move up');
   const db=new DatabaseSync(path.join(tmp,'codex_local_access_logs.sqlite'));
   db.exec('CREATE TABLE request_logs(request_id,timestamp,account_id,model_id,input_tokens,output_tokens,cached_tokens,latency_ms,first_response_ms,output_generation_ms,estimated_cost_usd,http_status); CREATE TABLE request_session_lookup(request_id,effective_session_id);');
   const uid='12345678-1234-1234-1234-123456789012';

@@ -13,6 +13,34 @@ export function parsePoolGroups(labels) {
   return groups;
 }
 
+// A member becomes usable only after every depleted window has reset.
+// Ignore reset clocks on windows which still have balance, and never
+// interpret a missing clock as "ready now".
+function recoveryTime(pool) {
+  const resets=[];
+  if (pool.remainingPct===0) resets.push(Date.parse(pool.resetTime));
+  if (pool.weeklyRemainingPct===0) resets.push(Date.parse(pool.weeklyResetTime));
+  return resets.length && resets.every(Number.isFinite)?Math.max(...resets):null;
+}
+
+function memberOrder(row) {
+  if (!row.member) return 5;
+  if (row.member.paused || !row.id) return 4;
+  if (row.member.usable) return 0;
+  if (row.member.recoveryAt) return 1;
+  return 2;
+}
+
+function comparePoolRows(a,b) {
+  const group=memberOrder(a)-memberOrder(b);
+  if (group) return group;
+  const time=(a.member?.recoveryAt||0)-(b.member?.recoveryAt||0);
+  if (time) return time;
+  // Recent is a tie-breaker, never a reason to move a depleted account
+  // above a usable account or one recovering sooner. Other ties stay stable.
+  return Number(Boolean(b.member?.recent))-Number(Boolean(a.member?.recent));
+}
+
 export function preparePool(accounts,members,native,boundId,latestId,now=Date.now()) {
   const active=boundId==='__api_service__';
   const known=Array.isArray(members);
@@ -42,11 +70,13 @@ export function preparePool(accounts,members,native,boundId,latestId,now=Date.no
     else if (!pool.has5h && !pool.hasWeekly) {reason='等待刷新';tone='muted';}
     else if (pool.remainingPct===0 || pool.weeklyRemainingPct===0) {
       exhausted++;
-      reason=pool.weeklyRemainingPct===0?'周额度已用尽':'5h 已用尽';
+      reason=pool.weeklyRemainingPct===0?(pool.remainingPct===0?'5h、周额度已用尽':'周额度已用尽'):'5h 已用尽';
       tone='warn';
     } else if (pool.has5h && pool.hasWeekly) available++;
     else {reason='部分额度未知';tone='muted';}
-    row.member={reason,tone,paused:Boolean(entry.paused),recent:active && row.id===latestId};
+    row.member={reason,tone,paused:Boolean(entry.paused),recent:active && row.id===latestId,
+      usable:!entry.paused && pool.remainingPct>0 && pool.weeklyRemainingPct>0,
+      recoveryAt:entry.paused?null:recoveryTime(pool)};
     if (!entry.paused) {
       for (const [key,value] of [['hourly',pool.remainingPct],['weekly',pool.weeklyRemainingPct]]) {
         if (!Number.isFinite(value)) continue;
@@ -66,6 +96,7 @@ export function preparePool(accounts,members,native,boundId,latestId,now=Date.no
     incomplete:b.hourlyKnown!==b.count || b.weeklyKnown!==b.count
   }));
   const pool={active,known,count,available,paused,exhausted,missing,groups,health,official};
-  ordered.sort((a,b)=>Number(b.isCurrent)-Number(a.isCurrent) || Number(Boolean(b.member?.recent))-Number(Boolean(a.member?.recent)));
+  if (active) ordered.sort(comparePoolRows);
+  else ordered.sort((a,b)=>Number(b.isCurrent)-Number(a.isCurrent));
   return {ordered,pool};
 }

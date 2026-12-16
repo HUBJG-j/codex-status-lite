@@ -22,6 +22,22 @@ try {
   const equal=(a,b)=>a.length===b.length && a.every(x=>b.includes(x));
   assert.ok(equal(top,actual.top),'Top-level accounts differ from Cockpit; retry after refresh');
   assert.ok(equal(detail,actual.detail),'Nested members differ from Cockpit; retry after refresh');
+  // Independently score the actual desktop DOM against the raw Cockpit windows.
+  const now=Date.now(),rank=new Map();
+  for (const a of ordered.filter(a=>pool.active && a.member)) {
+    const windows=[a.quota?.data?.hourly,a.quota?.data?.weekly];
+    const valid=w=>Number.isFinite(w?.remainingPercent)&&(!w.resetAt||w.resetAt>now);
+    const blocked=windows.filter(w=>valid(w)&&w.remainingPercent===0);
+    let value=Infinity;
+    if (a.id && !a.member.paused && a.quota?.status==='available') {
+      if (windows.every(w=>valid(w)&&w.remainingPercent>0)) value=0;
+      else if (blocked.length && blocked.every(w=>w.resetAt>now)) value=Math.max(...blocked.map(w=>w.resetAt));
+    }
+    rank.set(names([a])[0],value);
+  }
+  const scores=actual.detail.map(name=>rank.get(name));
+  assert.ok(scores.every((v,i)=>i===0||v>=scores[i-1]),'Pool must be available first, then earliest recovery');
+  const recoveryMinutes=scores.filter(t=>t>0&&Number.isFinite(t)).map(t=>Math.ceil((t-now)/60000));
   assert.equal(actual.mode,pool.active?'api':'direct');
   assert.equal(actual.apiFirst,pool.active);
   if (!pool.active && ordered.some(a=>a.isCurrent)) assert.ok(actual.top[0]===top[0],'Bound account not first');
@@ -36,7 +52,7 @@ try {
     if (pool.health.cooling) assert.ok(actual.health.includes('冷却 '+pool.health.cooling),'Cooldown changed');
   }
   console.log(JSON.stringify({mode:actual.mode,accounts:accounts.length,boundMembers:pool.count,topLevel:top.length,
-    nested:detail.length,identitiesMatch:true,states:actual.states,duplicates:actual.duplicates,remaining:actual.remaining,
+    nested:detail.length,availableFirst:scores.filter(t=>t===0).length,recoveryMinutes,identitiesMatch:true,states:actual.states,duplicates:actual.duplicates,remaining:actual.remaining,
     native:pool.official,health:pool.health,views:actual.views,quotaMatches:agrees,monitorVersion:actual.version}));
 } finally { c.close(); }
 

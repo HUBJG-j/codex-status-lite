@@ -1,6 +1,6 @@
 {
   "name": "codex-status-lite",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "description": "Codex adapter for Usage Monitor with read-only Cockpit Tools quotas and usage.",
