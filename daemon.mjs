@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { Monitor } from './monitor.mjs';
+import { buildPanelScript } from './panel.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -15,9 +17,8 @@ const LOG_FILE = path.join(APP_DIR, 'daemon.log');
 const PORTS = [9229, 9230, 9231, 9232, 9233, 12123];
 const discoveredPorts = new Set();
 let lastDiscoveryAt = 0;
-const POLL_MS = 1000;
-const INJECT_ID = 'cx-lite-statusline';
-const TAIL_BYTES = 2 * 1024 * 1024;
+const POLL_MS = 450;
+const TAIL_BYTES = 8 * 1024 * 1024;
 
 let stopping = false;
 let cdp = null;
@@ -172,7 +173,7 @@ class CdpClient {
   async evaluate(expression) {
     const result = await this.call('Runtime.evaluate', { expression, returnByValue: true });
     if (result && result.exceptionDetails) {
-      throw new Error('eval exception: ' + JSON.stringify(result.exceptionDetails).slice(0, 240));
+      throw new Error('monitor UI error at line ' + result.exceptionDetails.lineNumber);
     }
     return result && result.result ? result.result.value : undefined;
   }
@@ -188,7 +189,8 @@ let fileMap = new Map();
 let fileMapScannedAt = 0;
 let indexMap = new Map();
 let indexAt = 0;
-let latestCache = { at: 0, file: null };
+let titles = new Map();
+let indexVersion;
 
 function scanSessions() {
   const map = new Map();
@@ -212,22 +214,8 @@ function scanSessions() {
 function sessionFileForId(id) {
   let file = fileMap.get(id);
   if (file && fs.existsSync(file)) return file;
-  if (Date.now() - fileMapScannedAt > 30000 || !file) scanSessions();
+  if (Date.now() - fileMapScannedAt > 5000) scanSessions();
   return fileMap.get(id) || null;
-}
-
-function latestSessionFile() {
-  if (Date.now() - latestCache.at < 5000) return latestCache.file;
-  let best = null;
-  let bestM = 0;
-  for (const file of fileMap.values()) {
-    try {
-      const m = fs.statSync(file).mtimeMs;
-      if (m > bestM) { bestM = m; best = file; }
-    } catch {}
-  }
-  latestCache = { at: Date.now(), file: best };
-  return best;
 }
 
 function loadThreadIndex() {
@@ -235,36 +223,38 @@ function loadThreadIndex() {
   indexAt = Date.now();
   const map = new Map();
   try {
+    const version=fs.statSync(INDEX_FILE).mtimeMs;
+    if (version===indexVersion) return;
+    const next=new Map();
     const lines = fs.readFileSync(INDEX_FILE, 'utf8').split(/\r?\n/);
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line);
-        if (row && row.id && row.thread_name) map.set(String(row.thread_name), String(row.id));
+        if (row && row.id && row.thread_name) {
+          const title=String(row.thread_name).slice(0,300);
+          map.set(title,String(row.id));
+          next.set(String(row.id),title);
+        }
       } catch {}
     }
-  } catch {}
+    titles=next;
+    indexVersion=version;
+  } catch { return; }
   indexMap = map;
 }
 
 class SessionTracker {
   constructor(file) {
     this.file = file;
-    this.offset = 0;
-    this.snapshot = this.total = null;
-    this.speeds = [];
-    this.partial = '';
-    this.lastInputTs = null;
-    this.lastUsage = null;
-    this.lastTps = null;
-    this.contextWindow = null;
-    this.lastModel = null;
     this.init();
   }
   init() {
     this.offset = 0;
-    this.snapshot = this.total = null;
-    this.speeds = [];
+    this.calls=[];
+    this.lastEvent=0;
+    this.running=false;
+    this.turn=0;
     this.partial = '';
     this.lastInputTs = null;
     this.lastUsage = null;
@@ -291,7 +281,9 @@ class SessionTracker {
       text = cut >= 0 ? text.slice(cut + 1) : '';
     }
     this.offset = size;
-    for (const line of text.split(/\r?\n/)) this.feedLine(line);
+    const lines=text.split(/\r?\n/);
+    this.partial=lines.pop()||'';
+    for (const line of lines) this.feedLine(line);
   }
   update() {
     let st;
@@ -323,16 +315,13 @@ class SessionTracker {
     if (r.type === 'event_msg' && p.type === 'token_count' && p.info && Number.isFinite(p.info.model_context_window)) {
       this.contextWindow = Number(p.info.model_context_window);
     }
-    if (r.type === 'event_msg' && p.type === 'token_count' && Number.isFinite(ts)) {
-      const limits = p.rate_limits;
-      if (limits?.limit_id === 'codex') {
-        const windows = [limits.primary, limits.secondary].filter(Boolean);
-        this.snapshot = { ts, windows: windows.map(w => ({
-          minutes: w.window_minutes, used: w.used_percent, reset: w.resets_at
-        })) };
-      }
-      if (p.info?.total_token_usage) this.total = p.info.total_token_usage;
+    if (!Number.isFinite(ts)) return;
+    this.lastEvent=ts;
+    if (r.type==='event_msg' && p.type==='task_started') {
+      this.running=true;
+      this.turn++;
     }
+    if (r.type==='event_msg' && ['task_complete','turn_aborted','task_failed'].includes(p.type)) this.running=false;
     if (r.type === 'response_item') {
       if (p.type === 'message' && p.role === 'user' && Number.isFinite(ts)) this.lastInputTs = ts;
       else if ((p.type === 'custom_tool_call_output' || p.type === 'function_call_output') && Number.isFinite(ts)) this.lastInputTs = ts;
@@ -354,7 +343,12 @@ class SessionTracker {
         reasoning_output_tokens: Number(u.reasoning_output_tokens) || 0,
         total_tokens: Number(u.total_tokens) || 0,
       };
-      if (tps != null) this.speeds = [...this.speeds.slice(-11), tps];
+      const cached=Math.max(0,Math.min(this.lastUsage.cached_input_tokens,this.lastUsage.input_tokens));
+      this.calls.push({model:p.model||'Codex',at:ts,tps,turn:this.turn,
+        duration:tps?this.lastUsage.output_tokens/tps:null,cached,input:this.lastUsage.input_tokens-cached,
+        out:this.lastUsage.output_tokens,thinking:Math.min(this.lastUsage.output_tokens,this.lastUsage.reasoning_output_tokens),
+        total:this.lastUsage.input_tokens+this.lastUsage.output_tokens});
+      if (this.calls.length>24000) this.calls.splice(0,4000);
       this.lastTps = tps;
       this.lastModel = p.model || null;
       this.lastInputTs = null;
@@ -399,118 +393,68 @@ function getTracker(file) {
   return tracker;
 }
 
-function buildStats(title) {
-  loadThreadIndex();
-  let id = indexMap.get(title) || null;
-  let file = id ? sessionFileForId(id) : null;
-  if (!file) {
-    file = latestSessionFile();
-    id = null;
+let monitor;
+let uiCode;
+let activeScan=0;
+function runningSessions() {
+  const now=Date.now();
+  if (now-activeScan<4000) return;
+  activeScan=now;
+  if (now-fileMapScannedAt>15000) scanSessions();
+  const running=[];
+  const recent=[];
+  for (const [id,file] of fileMap) {
+    try {
+      const mtime=fs.statSync(file).mtimeMs;
+      if (now-mtime<15*60000) recent.push([id,mtime]);
+    } catch {}
   }
-  if (!file) return { ok: false, title };
-  const tracker = getTracker(file);
-  const stats = tracker.stats();
-  return { ...stats, fallback: !id, snapshot: tracker.snapshot, total: tracker.total, speeds: tracker.speeds };
-}
-
-function quota(snapshot, minutes, now) {
-  const w = snapshot?.windows.find(x => x.minutes === minutes);
-  if (!w || !Number.isFinite(w.used) || w.used < 0 || w.used > 100) return ['--', '暂无数据'];
-  const reset = w.reset * 1000;
-  if (!Number.isFinite(reset) || reset <= now) return ['--', '等待刷新'];
-  const left = +(100 - w.used).toFixed(1);
-  const time = new Date(reset).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-  return [left + '%', time + ' 重置', left];
-}
-
-function render(s, id) {
-  const roots = [...document.querySelectorAll('[data-codex-composer-root]')];
-  const root = roots.find(r => r.clientWidth > 120 && r.clientHeight) || roots[0];
-  if (!root) return 'no-composer';
-  let el = document.getElementById(id);
-  if (!el?.matches('details')) {
-    el?.remove();
-    el = document.createElement('details');
-    el.id = id;
-    el.style.cssText = 'width:100%;box-sizing:border-box;padding:3px 16px 6px;font:12px/1.65 system-ui;font-variant-numeric:tabular-nums;color:inherit';
-    const head = document.createElement('summary');
-    head.style.cssText = 'cursor:pointer;opacity:.85;user-select:none;overflow-wrap:anywhere';
-    head.title = '用量与速度监控 · 点击查看重置时间和会话统计';
-    const body = document.createElement('div');
-    body.style.cssText = 'margin-top:5px;padding:10px 14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:12px;max-height:30vh;overflow:auto;white-space:pre-line';
-    el.append(head,body);
+  for (const [id,mtime] of recent.sort((a,b)=>b[1]-a[1]).slice(0,8)) {
+    const t=lookup(id);
+    if (!t?.running || now-t.lastEvent>=15*60000) continue;
+    const stats=t.stats();
+    running.push({cascadeId:id,title:titles.get(id)||'Codex · '+id.slice(-8),isRunning:true,isMainRunning:true,
+      lastModifiedMs:mtime,latestTokPerSec:stats.tps,contextUsedPct:stats.ctxPct,subagents:[],
+      mainActivity:{phase:'generating',label:'运行中',startedAtMs:t.lastInputTs||t.lastEvent}});
   }
-  if (el.parentElement !== root) root.append(el);
-  const [head,body] = el.children;
-  const fmt = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '--';
-  const pct = n => n == null ? '--' : n.toFixed(1) + '%';
-  const [a,b] = s.quotas;
-  const speed = s.tps == null ? '--' : s.tps.toFixed(1);
-  const label = [s.fallback ? '最近活跃' : '', '⚡ ' + speed + ' tok/s', '5h 剩余 ' + a[0], '周剩余 ' + b[0], '缓存 ' + pct(s.cache), '上下文 ' + pct(s.ctxPct), '输出 ' + fmt(s.out)].filter(Boolean).join(' · ');
-  if (head.textContent !== label) head.textContent = label;
-  const key = JSON.stringify(s);
-  if (el.monitorKey === key) return 'ok';
-  el.monitorKey = key;
-  const speeds = s.speeds || [];
-  const peak = Math.max(1,...speeds);
-  const trend = speeds.map(x => '▁▂▃▄▅▆▇█'[Math.round(7*x/peak)]).join('');
-  const updated = s.snapshot ? new Date(s.snapshot.ts).toLocaleString('zh-CN') : '暂无快照';
-  body.replaceChildren('用量与速度监控   /   ' + (s.fallback ? '最近活跃会话（未匹配标题）' : '当前会话') + '  ·  ' + (s.model || '--'));
-  for (const [name,q] of [['5 小时',a],['每周',b]]) {
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
-    row.append(name + ' 剩余 ' + q[0]);
-    if (q[2] != null) {
-      const bar = document.createElement('progress');
-      bar.max = 100;
-      bar.value = q[2];
-      bar.style.cssText = 'flex:1;min-width:50px;height:8px;accent-color:' + (q[2] <= 15 ? '#e59436' : '#16a589');
-      row.append(bar);
-    }
-    row.append(q[1]);
-    body.append(row);
-  }
-  body.append([
-    '额度记录  ' + updated + '（切换账号后以新请求为准）',
-    '最近 ' + speeds.length + ' 次测速  ' + trend + (speeds.length ? '   均速 ' + (speeds.reduce((a,b)=>a+b,0)/speeds.length).toFixed(1) + ' tok/s' : ''),
-    '上次调用  输入 ' + fmt(s.input) + '   其中缓存 ' + fmt(s.cached) + '   输出 ' + fmt(s.out),
-    '上下文估算  ' + fmt(s.ctxUsed) + ' / ' + fmt(s.ctxMax),
-    '会话累计  输入 ' + fmt(s.total?.input_tokens) + '   输出 ' + fmt(s.total?.output_tokens) + '   合计 ' + fmt(s.total?.total_tokens),
-    '速度为输出量 ÷ 请求耗时，含首字等待。'
-  ].join('\n'));
-  return 'ok';
+  monitor.running=running;
 }
-
-function buildPageScript(stats) {
-  const quotas = [300,10080].map(m => quota(stats.snapshot,m,Date.now()));
-  return '(' + render.toString() + ')(' + JSON.stringify({...stats, quotas}) + ',' + JSON.stringify(INJECT_ID) + ')';
+const panelRef='window.__codexUsagePanelV2';
+function lookup(id) {
+  const file=sessionFileForId(id);
+  return file?getTracker(file):null;
 }
 
 async function tick() {
-  const found = await findCodexTarget();
-  if (!found) {
-    if (cdp) { cdp.client.close(); cdp = null; }
-    return;
+  if (!cdp || cdp.client.ws?.readyState!==1) {
+    if (cdp) cdp.client.close();
+    cdp=null;
+    const found=await findCodexTarget();
+    if (!found) return;
+    cdp={port:found.port,client:new CdpClient(found.target.webSocketDebuggerUrl)};
+    log('attached to Codex CDP port '+found.port);
   }
-  if (!cdp || cdp.wsUrl !== found.target.webSocketDebuggerUrl) {
-    if (cdp) { cdp.client.close(); cdp = null; }
-    cdp = {
-      port: found.port,
-      wsUrl: found.target.webSocketDebuggerUrl,
-      client: new CdpClient(found.target.webSocketDebuggerUrl),
-    };
-    log('attached to Codex CDP port ' + found.port);
+  let state=await cdp.client.evaluate(panelRef+'?.poll()');
+  if (!state || state.version!==process.pid) {
+    uiCode??=buildPanelScript();
+    await cdp.client.evaluate(uiCode+';window.__codexUsagePanelV2.version='+process.pid);
+    state=await cdp.client.evaluate(panelRef+'?.poll()');
   }
-  let title = found.target.title || '';
-  try {
-    const t = await cdp.client.evaluate('document.title');
-    if (typeof t === 'string' && t.trim()) title = t;
-  } catch {}
-  const stats = buildStats(title);
-  const result = await cdp.client.evaluate(buildPageScript(stats));
-  if (result === 'no-composer') {
-    log('composer root not found yet; retry');
-  }
+  if (!state?.batch?.length) return;
+  loadThreadIndex();
+  const byTitle=indexMap.get(state.title);
+  const id=state.id && (titles.has(state.id) || fileMap.has(state.id))?state.id:byTitle || state.id || '';
+  if (id && !titles.has(id) && state.title) titles.set(id,state.title);
+  runningSessions();
+  const batch=state.batch.slice(0,20);
+  const force=batch.some(req=>new URLSearchParams(req.query).get('force')==='1');
+  const refresh=monitor.refresh(force);
+  if (force || !monitor.source.updated) await refresh;
+  const answers=batch.map(req=>{
+    try { return [req.id,monitor.respond(req,id,titles,lookup)]; }
+    catch { log('Could not prepare monitor data'); return [req.id,null]; }
+  });
+  await cdp.client.evaluate(panelRef+'?.deliver('+JSON.stringify(answers)+')');
 }
 
 async function loop() {
@@ -520,7 +464,7 @@ async function loop() {
       log('tick error: ' + (err && err.message ? err.message : String(err)));
       if (cdp) { try { cdp.client.close(); } catch {} cdp = null; }
     }
-    await sleep(POLL_MS);
+    await sleep(cdp?POLL_MS:3000);
   }
 }
 
@@ -540,6 +484,7 @@ function main() {
     }
   }
   fs.writeFileSync(PID_FILE, String(process.pid));
+  monitor=new Monitor();
   scanSessions();
   loadThreadIndex();
   process.on('SIGINT', () => { stopping = true; cleanup(); process.exit(0); });
@@ -551,5 +496,5 @@ function main() {
   loop();
 }
 
-export { quota, SessionTracker, buildPageScript };
+export { SessionTracker, findCodexTarget, CdpClient };
 if (import.meta.main) main();
