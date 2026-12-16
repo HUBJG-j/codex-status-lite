@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import './update-test.mjs';
+import './dragon-test.mjs';
 import {mkdtempSync,writeFileSync,appendFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';

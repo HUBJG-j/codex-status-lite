@@ -15,6 +15,7 @@ const runKey='HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const files=['daemon.mjs','uninstall.mjs','package.json','README.md','launch.vbs'];
 const modules=['cockpit.mjs','analytics.mjs','monitor.mjs','panel.mjs','host.mjs','pool.mjs','pool-status.ps1','pool-view.mjs'];
 const resilient=['compat.mjs','desktop.mjs','process-state.mjs','standalone.mjs','status.mjs'];
+const display=['dragon-bridge.mjs','refresh-gate.mjs','dragon-quota.mjs'];
 const launchers=['Open Monitor.vbs','Monitor Status.vbs'];
 const refFiles=['app.js','styles.css','LICENSE'].map(name=>path.join('reference',name));
 const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -32,6 +33,7 @@ function bundleAt(dir) {
   if (pkg.name!=='codex-status-lite') throw new Error('Unexpected package');
   const names=pkg.version.startsWith('1.')?files:[...files,...(pkg.version==='2.0.0'?modules.slice(0,5):modules),...refFiles];
   if (!/^(1\.|2\.[01]\.)/.test(pkg.version)) names.push(...resilient,...launchers);
+  if (!/^(1\.|2\.[012]\.)/.test(pkg.version)) names.push(...display);
   for(const name of names) {
     const st=fs.lstatSync(path.join(dir,name));
     if (!st.isFile()||!st.size) throw new Error('Missing '+name);
@@ -41,7 +43,7 @@ function bundleAt(dir) {
 function stage(dir) {
   const assets=referenceAssets();
   new Function(buildPanelScript(assets,{})); // parse only: never execute the UI in Node
-  copyChecked(src,dir,[...files.slice(0,4),...modules,...resilient]);
+  copyChecked(src,dir,[...files.slice(0,4),...modules,...resilient,...display]);
   fs.mkdirSync(path.join(dir,'reference'),{recursive:true});
   for(const [name,data] of Object.entries(assets)) fs.writeFileSync(path.join(dir,'reference',name),data);
   const quote=s=>'Chr(34) & "'+s.replaceAll('"','""')+'" & Chr(34)';

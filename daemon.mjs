@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import {DisplayPublisher} from './dragon-bridge.mjs';
 import { Monitor } from './monitor.mjs';
 import { buildPanelScript } from './panel.mjs';
 import path from 'node:path';
@@ -21,6 +22,7 @@ let stopping = false;
 let link;
 let lastHealthAt=0;
 let previousHealth='';
+const publisher=new DisplayPublisher();
 let lastLogAt = 0;
 let lastLogMsg = '';
 
@@ -66,7 +68,7 @@ function recordHealth() {
   const flag=[link.state,link.anchor,source.issue,link.mounted,source.accounts.length,source.members?.length].join('|');
   if (flag===previousHealth && now-lastHealthAt<30000) return;
   const health={time:new Date(now).toISOString(),pid:process.pid,state:link.state,anchor:link.anchor,
-    mounts:link.mounted,failures:link.failures,cockpit:source.issue||(!source.updated?'waiting':'ok'),
+    mounts:link.mounted,failures:link.failures,localRefresh:source.gate?.reason,cockpit:source.issue||(!source.updated?'waiting':'ok'),
     accounts:source.accounts.length,members:source.members?.length??null,
     lastSuccess:source.lastSuccess?new Date(source.lastSuccess).toISOString():null};
   try {
@@ -427,6 +429,10 @@ async function loop() {
     catch (err) {
       log('monitor retry: '+link.state);
     }
+    // Keep local display data alive through a desktop reload. Never send a
+    // refresh request to the provider, including when the desktop is absent.
+    if (!link.current) void monitor.refresh();
+    try { publisher.publish(monitor.source); } catch { log('display handoff unavailable'); }
     recordHealth();
     await sleep(link.delay());
   }

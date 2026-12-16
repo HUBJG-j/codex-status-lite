@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 
+import {RefreshGate} from './refresh-gate.mjs';
 import {LastKnown,normalizeQuota,accountList,memberList,binding,millis} from './compat.mjs';
 
 const run = promisify(execFile);
@@ -236,6 +237,9 @@ export class CockpitData {
     this.now=options.now||Date.now;
     this.memory=new LastKnown();
     this.lastSuccess=0;
+    this.gate=new RefreshGate();
+    this.activity=options.activity||(()=>[signature('codex-quota-history-v1'),signature('codex_accounts'),
+      this.serviceUsage.at(-1)?.ts||0].join('|'));
     this.stale=false;
     this.cli=cli;
     this.accounts=[];
@@ -276,8 +280,9 @@ export class CockpitData {
   async refresh(force=false) {
     this.updateUsage(force);
     if (this.loading) return this.loading;
-    const interval=force?2500:this.stale?5000:15000;
-    if (this.updated && this.now()-this.updated<interval) return;
+    const now=this.now();
+    this.gate.observe(this.activity(),now);
+    if (!this.gate.due(now,this.updated,{force,stale:this.stale})) return;
     this.loading=this.refreshAccounts().finally(()=>{this.loading=null;});
     return this.loading;
   }
@@ -324,6 +329,7 @@ export class CockpitData {
     if (this.indexMissing) issues.push('用量索引暂不可用');
     if (this.serviceMissing && this.boundId==='__api_service__') issues.push('API 明细暂不可用');
     this.issue=issues.join(' · ');
+    this.gate.schedule(this.accounts,now);
     this.updated=now;
     this.revision++;
   }
