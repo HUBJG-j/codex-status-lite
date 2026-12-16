@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {quotaTone} from './pool.mjs';
+import {bindComposerQuota} from './composer-quota.mjs';
 import {arrangePool,poolCSS} from './pool-view.mjs';
 import {mountMonitor,connectWidgets} from './host.mjs';
 
@@ -145,5 +146,5 @@ export function buildPanelScript(assets=referenceAssets(),defaults=displayDefaul
     'const [setTimeout,clearTimeout,setInterval,clearInterval,requestAnimationFrame,cancelAnimationFrame,getComputedStyle,matchMedia]=["setTimeout","clearTimeout","setInterval","clearInterval","requestAnimationFrame","cancelAnimationFrame","getComputedStyle","matchMedia"].map(x=>window[x].bind(window));\n'+
     bundle+'\n}';
   return '('+mountMonitor.toString()+')('+[runUI,connectWidgets.toString(),JSON.stringify(assets['styles.css']+'\n'+poolCSS),
-    JSON.stringify(defaults),JSON.stringify(displayKeys),arrangePool.toString(),quotaTone.toString()].join(',')+')';
+    JSON.stringify(defaults),JSON.stringify(displayKeys),arrangePool.toString(),quotaTone.toString(),bindComposerQuota.toString()].join(',')+')';
 }

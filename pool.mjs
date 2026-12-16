@@ -10,16 +10,21 @@ export function quotaTone(remaining,capacity=100) {
 }
 
 export function parsePoolGroups(labels) {
-  const groups=[];
-  if (!Array.isArray(labels)) return groups;
+  const groups=new Map();
+  if (!Array.isArray(labels)) return [];
   for (let i=0;i+5<labels.length;i++) {
     const [plan,count,h,x,w,y]=labels.slice(i,i+6);
     if (!/^[a-z]{2,20}$/i.test(plan) || !/^\d+$/.test(count) || h!=='5h' || w!=='周') continue;
     if (![x,y].every(value=>/^\d+(\.\d+)?%$/.test(value))) continue;
-    groups.push({plan:plan.toUpperCase(),count:+count,hourly:parseFloat(x),weekly:parseFloat(y)});
+    const key=plan.toUpperCase().replace(/^CHATGPT(PLUS|PRO|TEAM|BUSINESS|ENTERPRISE|GO|FREE)PLAN$/,'$1');
+    const bucket=groups.get(key)||{plan:key,count:0,hourly:0,weekly:0};
+    bucket.count+=Number(count);
+    bucket.hourly=+(bucket.hourly+parseFloat(x)).toFixed(2);
+    bucket.weekly=+(bucket.weekly+parseFloat(y)).toFixed(2);
+    groups.set(key,bucket);
     i+=5;
   }
-  return groups;
+  return [...groups.values()];
 }
 
 // A member becomes usable only after every depleted window has reset.

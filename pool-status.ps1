@@ -18,7 +18,7 @@ $numbers = @()
 if ($group) {
     $numbers = @($group.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
         ForEach-Object { $_.Current.Name.Trim() } |
-        Where-Object { $_ -match '^(PLUS|PRO|TEAM|BUSINESS|ENTERPRISE|FREE|GO|5h|周|\d{1,7}(\.\d+)?%?)$' })
+        Where-Object { $_ -match '^(PLUS|PRO|TEAM|BUSINESS|ENTERPRISE|FREE|GO|CHATGPT(?:PLUS|PRO|TEAM|BUSINESS|ENTERPRISE|FREE|GO)PLAN|5h|周|\d{1,7}(\.\d+)?%?)$' })
 }
 $info = $null
 if ($health -and $health.Current.HelpText -match '可用\s*(\d+)/(\d+)[，,]\s*异常\s*(\d+)[，,]\s*冷却\s*(\d+)[，,]\s*缺失\s*(\d+)[，,]\s*鉴权\s*(\d+)[，,]\s*额度\s*(\d+)') {

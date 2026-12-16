@@ -1,12 +1,13 @@
 // Browser-side mount. UI lives in a dedicated document, capsule in a shadow root.
 // The transport only accepts typed requests for the visible local monitor.
-export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quotaTone) {
+export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quotaTone,bindComposerQuota) {
   'use strict';
   const key='__codexUsagePanelV2';
   const createdAt=Date.now();
   const standalone=document.documentElement.dataset.monitorStandalone==='true';
   try { window[key]?.dispose?.(); } catch {}
   const controller=new AbortController();
+  let composerQuota;
   const on=(el,event,fn,opts={})=>el.addEventListener(event,fn,{...opts,signal:controller.signal});
   const host=document.createElement('div');
   host.className='wm-capsule-host';
@@ -202,6 +203,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quot
         data.settings={...settings};
         if (data.info) {
           const info=data.info;
+          composerQuota?.update(data.apiPool);
           const time=ms=>ms?new Date(ms).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
           accounts.textContent='Cockpit · '+info.count+' 账号';
           const times='额度 '+time(info.quotaAt)+'  ·  用量 '+time(info.historyAt);
@@ -278,6 +280,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quot
   function dispose() {
     alive=false;
     controller.abort();
+    composerQuota?.dispose();
     observer.disconnect();
     clearInterval(periodic);
     clearTimeout(timer);clearTimeout(leaveTimer);
@@ -319,6 +322,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quot
     if (!appEvents) throw new Error('Panel initialization failed');
     document.getElementById('cx-lite-statusline')?.remove();
     document.body.append(host);
+    if (!standalone) composerQuota=bindComposerQuota(document,quotaTone);
     layout();
     lastPoll=Date.now();
     appEvents.fetch();

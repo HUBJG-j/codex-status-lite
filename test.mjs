@@ -143,6 +143,10 @@ try {
   group[0].quota.data.weekly.remainingPercent=100;
   assert.equal(byRecent('both-empty')[0].id,'both-empty','restored balances move up');
   assert.equal(byRecent('both-empty')[0].member.tone,'good');
+  assert.deepEqual(parsePoolGroups(['chatgptplusplan','3','5h','4%','周','191%','plus','7','5h','123%','周','526%']),
+    [{plan:'PLUS',count:10,hourly:127,weekly:717}]);
+  assert.deepEqual(parsePoolGroups(['PLUS','2','5h','32.5%','周','160%','PRO','1','5h','10%','周','94%','PLUS','1','5h','4.1%','周','72%']),
+    [{plan:'PLUS',count:3,hourly:36.6,weekly:232},{plan:'PRO',count:1,hourly:10,weekly:94}]);
   const db=new DatabaseSync(path.join(tmp,'codex_local_access_logs.sqlite'));
   db.exec('CREATE TABLE request_logs(request_id,timestamp,account_id,model_id,input_tokens,output_tokens,cached_tokens,latency_ms,first_response_ms,output_generation_ms,estimated_cost_usd,http_status); CREATE TABLE request_session_lookup(request_id,effective_session_id);');
   const uid='12345678-1234-1234-1234-123456789012';
