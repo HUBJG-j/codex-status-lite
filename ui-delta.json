@@ -1,0 +1,492 @@
+{
+  "upstream": "yuhuan-dev/antigravity-usage-monitor@v1.6.4",
+  "license": "GPL-3.0-only",
+  "changes": "2026-12-16: integrate read-only Cockpit account rows and quota history. Line numbers are 1-based in the verified upstream file.",
+  "app": [
+    {
+      "line": 50688,
+      "remove": 0,
+      "add": [
+        "const cockpitMultiListEl = h('div',{className: 'cockpit-multi-list'});",
+        "const cockpitMultiEl = h('div',{className: 'cockpit-multi-box is-seamless',hidden: true},[",
+        "cockpitMultiListEl,",
+        "]);"
+      ]
+    },
+    {
+      "line": 50691,
+      "remove": 0,
+      "add": [
+        "cockpitMultiEl,"
+      ]
+    },
+    {
+      "line": 50843,
+      "remove": 0,
+      "add": [
+        "const cockpitAccs = !preview && Array.isArray(data?.cockpitAccounts) ? data.cockpitAccounts : [];",
+        "const cockpitQuotasObj = data?.cockpitQuotas || {};",
+        "const showCockpitMulti = cockpitAccs.length > 0;",
+        "patchAttr(poolsListEl,'hidden',showCockpitMulti);",
+        "if(!showCockpitMulti){"
+      ]
+    },
+    {
+      "line": 50849,
+      "remove": 0,
+      "add": [
+        "}",
+        "patchAttr(cockpitMultiEl,'hidden',!showCockpitMulti);",
+        "if(showCockpitMulti){",
+        "const activeHostEmail = String(data?.account?.email || '').trim().toLowerCase();",
+        "const buildCockpitAccountQuotas =(acc)=>{",
+        "const isCurrentAcc = Boolean(acc.isCurrent || (activeHostEmail && acc.email === activeHostEmail));",
+        "if(isCurrentAcc && Array.isArray(quotas?.pools) && quotas.pools.length > 0){",
+        "return quotas;",
+        "}",
+        "const rawQ = cockpitQuotasObj[acc.email];",
+        "const rawPools = Array.isArray(rawQ?.pools)? rawQ.pools :[];",
+        "return{",
+        "pools: rawPools.map((p)=>{",
+        "const has5h = Number.isFinite(p.remainingPct);",
+        "const hasWk = Number.isFinite(p.weeklyRemainingPct);",
+        "return{",
+        "poolKey: p.poolKey,",
+        "poolLabel: p.poolLabel || p.poolKey,",
+        "family: p.poolKey,",
+        "...(has5h ?{remainingPct: p.remainingPct,usedPct: +(100 - Number(p.remainingPct)).toFixed(1)} :{}),",
+        "...(hasWk ?{weeklyRemainingPct: p.weeklyRemainingPct,weeklyUsedPct: +(100 - Number(p.weeklyRemainingPct)).toFixed(1)} :{}),",
+        "...(p.resetTime ?{resetTime: p.resetTime} :{}),",
+        "...(p.weeklyResetTime ?{weeklyResetTime: p.weeklyResetTime} :{}),",
+        "};",
+        "}),",
+        "};",
+        "};",
+        "patchKeyedList(cockpitMultiListEl,cockpitAccs,{",
+        "keyFn:(acc)=> acc.email,",
+        "sigFn:(acc)=>{",
+        "const accQ = buildCockpitAccountQuotas(acc);",
+        "const items = buildQuotaPoolItems(accQ,effTick,{",
+        "showReserved,",
+        "showExternal,",
+        "quotaDisplayMode,",
+        "quotaResetTimeFormat,",
+        "quotaPaceMarker,",
+        "displayCurrency,",
+        "fxStatus,",
+        "}).map((item)=>({...item,quotaCfg,settings: data.settings}));",
+        "const itemSigs = items.map((it,idx)=> quotaPoolRowSig(it,idx)).join('|');",
+        "return `${acc.email}:${acc.name || ''}:${Boolean(acc.isCurrent)}:${activeHostEmail}:${acc.subscriptionTier || ''}:${itemSigs}`;",
+        "},",
+        "createRow:()=>{",
+        "const nameEl = h('span',{className: 'cockpit-multi-email text-mono'});",
+        "const tierTag = h('span',{className: 'panel-meta cockpit-multi-tier',hidden: true});",
+        "const curTag = h('span',{className: 'status-tag state-synced cockpit-multi-cur',hidden: true,text: '当前'});",
+        "const poolsHost = h('div',{className: compactHover ? 'wm-hover-quota-pools' : 'quota-pools-list'});",
+        "const rowEl = h('div',{className: 'cockpit-multi-account'},[",
+        "h('div',{className: 'cockpit-multi-acc-head'},[",
+        "h('div',{className: 'cockpit-multi-acc-left'},[nameEl,tierTag]),",
+        "curTag,",
+        "]),",
+        "poolsHost,",
+        "]);",
+        "return{el: rowEl,refs:{nameEl,tierTag,curTag,poolsHost}};",
+        "},",
+        "updateRow:(refs,acc)=>{",
+        "const isCurrentAcc = Boolean(acc.isCurrent || (activeHostEmail && acc.email === activeHostEmail));",
+        "const label = acc.name ? `${acc.email} (${acc.name})` : acc.email;",
+        "patchText(refs.nameEl,label);",
+        "patchAttr(refs.nameEl,'title',acc.email);",
+        "const rawTier = cockpitQuotasObj[acc.email]?.tierName || acc.subscriptionTier || '';",
+        "const tierText = rawTier ? formatAccountTierBadge({tierId: acc.subscriptionTier,tierName: rawTier}) : '';",
+        "patchText(refs.tierTag,tierText);",
+        "patchAttr(refs.tierTag,'hidden',!tierText);",
+        "patchAttr(refs.curTag,'hidden',!isCurrentAcc);",
+        "const accQ = buildCockpitAccountQuotas(acc);",
+        "const accItems = buildQuotaPoolItems(accQ,effTick,{",
+        "showReserved,",
+        "showExternal,",
+        "quotaDisplayMode,",
+        "quotaResetTimeFormat,",
+        "quotaPaceMarker,",
+        "displayCurrency,",
+        "fxStatus,",
+        "})",
+        ".map((item)=>({...item,quotaCfg,settings: data.settings}))",
+        ".filter((item)=>{",
+        "if(!matchesPoolFilter(item,filterPoolFamily))return false;",
+        "if(hiddenWinSet.has(item.key))return false;",
+        "const hide5h = hiddenWinSet.has(`${item.key}:5h`);",
+        "const hideWk = hiddenWinSet.has(`${item.key}:weekly`);",
+        "if(hide5h && hideWk)return false;",
+        "return true;",
+        "});",
+        "patchKeyedList(refs.poolsHost,accItems,{",
+        "keyFn:(item)=> item.key,",
+        "sigFn: quotaPoolRowSig,",
+        "createRow: createRowBound,",
+        "updateRow: syncPoolQuotaRow,",
+        "});",
+        "},",
+        "});",
+        "}"
+      ]
+    },
+    {
+      "line": 51820,
+      "remove": 4,
+      "add": [
+        "const{activeEmail,riskAccepted,accounts,cockpitAccounts =[],cockpitQuotas} = latestState;"
+      ]
+    },
+    {
+      "line": 51826,
+      "remove": 0,
+      "add": [
+        "if(riskAccepted){"
+      ]
+    },
+    {
+      "line": 51828,
+      "remove": 0,
+      "add": [
+        "}",
+        "}",
+        "for(const acc of cockpitAccounts){",
+        "const addr = acc?.email;",
+        "if(addr && !candidates.includes(addr))candidates.push(addr);",
+        "}",
+        "if(candidates.length === 0){",
+        "return '';"
+      ]
+    },
+    {
+      "line": 51840,
+      "remove": 1,
+      "add": [
+        ": latestState.savedQuotas.get(email)?.pools ||",
+        "latestState.cockpitQuotas?.get(email)?.pools ||[];"
+      ]
+    },
+    {
+      "line": 51912,
+      "remove": 1,
+      "add": [
+        "for(const acc of latestState.cockpitAccounts ||[]){",
+        "const addr = acc?.email;",
+        "if(addr && !candidateEmails.includes(addr))candidateEmails.push(addr);",
+        "}",
+        "const showAccountPicker = candidateEmails.length > 1;"
+      ]
+    },
+    {
+      "line": 74526,
+      "remove": 1,
+      "add": [
+        "const { ACCOUNT_ERROR_CODES, createAccountController, isCockpitAccountsDetected, cockpitDetectedListeners } = (() => {"
+      ]
+    },
+    {
+      "line": 74608,
+      "remove": 0,
+      "add": [
+        "let cockpitAccountsDetected = false;",
+        "const cockpitDetectedListeners = new Set();",
+        "function isCockpitAccountsDetected(){",
+        "return cockpitAccountsDetected;",
+        "}",
+        "function setCockpitAccountsDetected(next){",
+        "const v = Boolean(next);",
+        "if(cockpitAccountsDetected === v)return;",
+        "cockpitAccountsDetected = v;",
+        "for(const fn of cockpitDetectedListeners){",
+        "try{fn(v);}catch{}",
+        "}",
+        "}"
+      ]
+    },
+    {
+      "line": 74629,
+      "remove": 0,
+      "add": [
+        "cockpitAccounts: initialCache?.cockpitAccounts ?[...initialCache.cockpitAccounts]:[],",
+        "cockpitQuotas: new Map(initialCache?.cockpitQuotasEntries ||[]),",
+        "cockpitWsConnected: Boolean(initialCache?.cockpitWsConnected),"
+      ]
+    },
+    {
+      "line": 74668,
+      "remove": 0,
+      "add": [
+        "cockpitAccounts:[...state.cockpitAccounts],",
+        "cockpitQuotasEntries:[...state.cockpitQuotas.entries()],",
+        "cockpitWsConnected: state.cockpitWsConnected,"
+      ]
+    },
+    {
+      "line": 74766,
+      "remove": 0,
+      "add": [
+        "state.cockpitAccounts = Array.isArray(result?.cockpitAccounts)? result.cockpitAccounts :[];",
+        "state.cockpitWsConnected = Boolean(result?.cockpitWsConnected);",
+        "state.cockpitQuotas.clear();",
+        "for(const[addr,snapshot]of Object.entries(result?.cockpitQuotas ||{})){",
+        "if(addr && snapshot)state.cockpitQuotas.set(addr,snapshot);",
+        "}",
+        "setCockpitAccountsDetected(state.cockpitAccounts.length > 0);"
+      ]
+    },
+    {
+      "line": 75001,
+      "remove": 0,
+      "add": [
+        "state.cockpitAccounts = cached?.cockpitAccounts ?[...cached.cockpitAccounts]:[];",
+        "state.cockpitWsConnected = Boolean(cached?.cockpitWsConnected);",
+        "state.cockpitQuotas.clear();",
+        "for(const[email,snapshot]of cached?.cockpitQuotasEntries ||[])state.cockpitQuotas.set(email,snapshot);",
+        "setCockpitAccountsDetected(state.cockpitAccounts.length > 0);"
+      ]
+    },
+    {
+      "line": 75035,
+      "remove": 1,
+      "add": [
+        "return { ACCOUNT_ERROR_CODES, createAccountController, isCockpitAccountsDetected, cockpitDetectedListeners };"
+      ]
+    },
+    {
+      "line": 75265,
+      "remove": 0,
+      "add": [
+        "cockpitQuotas,"
+      ]
+    },
+    {
+      "line": 75273,
+      "remove": 5,
+      "add": [
+        "const isCockpit = Boolean(entry.isCockpit);",
+        "const active = isCockpit ? Boolean(entry.isCurrent || addr === resolveActiveEmail()) : entry.isActive;",
+        "const isSaved = isCockpit ? false : entry.isSaved;",
+        "const written = !isCockpit && addr === selectedEmail && !active && switchState?.state === 'written';",
+        "const cached = isCockpit ? cockpitQuotas?.get(addr) : active ? null : savedQuotas.get(addr);",
+        "const tierText = active && !isCockpit"
+      ]
+    },
+    {
+      "line": 75287,
+      "remove": 2,
+      "add": [
+        "const isSpinning = !isCockpit && !active && quotaVisibleLoading.has(addr);",
+        "const canSwitch = !isCockpit && !active && isSaved && ctx.riskAccepted;"
+      ]
+    },
+    {
+      "line": 75292,
+      "remove": 1,
+      "add": [
+        "patchText(row.emailEl,isCockpit && entry.name ? `${addr} (${entry.name})` : addr);"
+      ]
+    },
+    {
+      "line": 75299,
+      "remove": 3,
+      "add": [
+        "const showCapture = !isCockpit && active && !isSaved && ctx.riskAccepted && supported !== false;",
+        "const showRemove = !isCockpit && isSaved && ctx.riskAccepted;",
+        "const showQuotaRefresh = !isCockpit && !active && isSaved && ctx.riskAccepted;"
+      ]
+    },
+    {
+      "line": 75327,
+      "remove": 1,
+      "add": [
+        "const displayedPools = isCockpit",
+        "? cached?.pools ||(active ? quotas?.pools ||[] :[])",
+        ": active ? quotas?.pools ||[]: cached?.pools ||[];"
+      ]
+    },
+    {
+      "line": 75329,
+      "remove": 1,
+      "add": [
+        "const quotaError = isCockpit || active ? '' : quotaErrors.get(addr);"
+      ]
+    },
+    {
+      "line": 75899,
+      "remove": 0,
+      "add": [
+        "const cockpitStatusTag = h('span',{className: 'status-tag',hidden: true});",
+        "const cockpitRefreshBtn = h(",
+        "'button',",
+        "{",
+        "type: 'button',",
+        "className: 'icon-btn',",
+        "title: '刷新 Cockpit Tools 多账号额度',",
+        "'aria-label': '刷新 Cockpit Tools 多账号额度',",
+        "onClick:()=>{",
+        "void request('list');",
+        "},",
+        "},",
+        "[createSvgIcon('refresh',{size: 13})]",
+        ");",
+        "const cockpitCardsHost = h('div',{className: 'account-cards-stack'});",
+        "const cockpitSection = h('div',{className: 'settings-tab-stack',hidden: true},[",
+        "h('div',{className: 'panel-header'},[",
+        "h('span',{className: 'panel-title'},[",
+        "createSvgIcon('pulse',{size: 13}),",
+        "h('span',{text: 'Cockpit Tools 多账号额度'}),",
+        "cockpitStatusTag,",
+        "]),",
+        "cockpitRefreshBtn,",
+        "]),",
+        "cockpitCardsHost,",
+        "]);"
+      ]
+    },
+    {
+      "line": 75970,
+      "remove": 0,
+      "add": [
+        "cockpitQuotas: state.cockpitQuotas,"
+      ]
+    },
+    {
+      "line": 76036,
+      "remove": 0,
+      "add": [
+        "cockpitAccounts: state.cockpitAccounts,",
+        "cockpitQuotas: state.cockpitQuotas,"
+      ]
+    },
+    {
+      "line": 76174,
+      "remove": 1,
+      "add": [
+        "const cockpitEntries = Array.isArray(state.cockpitAccounts)",
+        "? state.cockpitAccounts",
+        ".filter((acc)=> acc?.email)",
+        ".map((acc)=>({",
+        "email: acc.email,",
+        "name: acc.name || '',",
+        "isCurrent: Boolean(acc.isCurrent),",
+        "isCockpit: true,",
+        "}))",
+        ":[];",
+        "patchAttr(cockpitSection,'hidden',cockpitEntries.length === 0);",
+        "patchText(cockpitStatusTag,state.cockpitWsConnected ? 'WS 已连接' : '本地缓存');",
+        "patchClasses(cockpitStatusTag,{'state-synced': state.cockpitWsConnected});",
+        "patchAttr(cockpitStatusTag,'hidden',cockpitEntries.length === 0);",
+        "patchAttr(cockpitRefreshBtn,'disabled',Boolean(state.operation));",
+        "patchKeyedList(cockpitCardsHost,cockpitEntries,{",
+        "keyFn:(entry)=> `cockpit:${entry.email}`,",
+        "sigFn:(entry)=>",
+        "JSON.stringify([",
+        "locale,",
+        "state.quotaResetTimeFormat,",
+        "entry.name,",
+        "entry.isCurrent,",
+        "activeEmail,",
+        "state.cockpitQuotas.get(entry.email),",
+        "state.quotas,",
+        "]),",
+        "createRow: accountList.createRow,",
+        "updateRow:(row,entry)=> accountList.updateRow(row,entry,cardCtx),",
+        "});",
+        "const showEmpty = !activeEmail && cockpitEntries.length === 0 && (!riskAccepted || backupEntries.length === 0);"
+      ]
+    },
+    {
+      "line": 76295,
+      "remove": 0,
+      "add": [
+        "cockpitSection,"
+      ]
+    },
+    {
+      "line": 89226,
+      "remove": 1,
+      "add": [
+        "return Boolean(SHOW_ACCOUNT_TAB && (isRiskyFeaturesGateOpen(settings)|| isCockpitAccountsDetected()));"
+      ]
+    },
+    {
+      "line": 89276,
+      "remove": 0,
+      "add": [
+        "const onCockpitDetectedChange =()=>{",
+        "syncAccountTabVisibility(telemetryStore.getState().telemetry?.settings,{forceNavRefresh: true});",
+        "};",
+        "cockpitDetectedListeners.add(onCockpitDetectedChange);",
+        "if(accountTab)void accountTab.refs.preload?.();"
+      ]
+    },
+    {
+      "line": 89595,
+      "remove": 0,
+      "add": [
+        "cockpitDetectedListeners.delete(onCockpitDetectedChange);"
+      ]
+    }
+  ],
+  "appendCss": [
+    "",
+    "/* Cockpit Tools multi-account quota (seamless QuotaPoolsWidget replication) */",
+    ".cockpit-multi-box {",
+    "  margin-top: 8px;",
+    "  padding-top: 8px;",
+    "  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));",
+    "  display: flex;",
+    "  flex-direction: column;",
+    "  gap: 6px;",
+    "}",
+    ".cockpit-multi-box.is-seamless {",
+    "  margin-top: 0;",
+    "  padding-top: 0;",
+    "  border-top: none;",
+    "}",
+    ".cockpit-multi-list {",
+    "  display: flex;",
+    "  flex-direction: column;",
+    "  gap: 8px;",
+    "}",
+    ".cockpit-multi-account {",
+    "  display: flex;",
+    "  flex-direction: column;",
+    "  gap: 6px;",
+    "  padding: 7px 9px;",
+    "  border-radius: var(--radius-xs, 6px);",
+    "  background: var(--surface-elevated, rgba(255, 255, 255, 0.035));",
+    "}",
+    ".cockpit-multi-acc-head {",
+    "  display: flex;",
+    "  align-items: center;",
+    "  justify-content: space-between;",
+    "  gap: 6px;",
+    "}",
+    ".cockpit-multi-acc-left {",
+    "  display: flex;",
+    "  align-items: center;",
+    "  gap: 6px;",
+    "  min-width: 0;",
+    "}",
+    ".cockpit-multi-email {",
+    "  font-size: 11.5px;",
+    "  font-weight: 600;",
+    "  color: var(--text-primary, #e2e8f0);",
+    "  overflow: hidden;",
+    "  text-overflow: ellipsis;",
+    "  white-space: nowrap;",
+    "}",
+    ".cockpit-multi-tier {",
+    "  flex-shrink: 0;",
+    "}",
+    ".cockpit-multi-cur {",
+    "  font-size: 10px;",
+    "  padding: 1px 5px;",
+    "  flex-shrink: 0;",
+    "}",
+    ""
+  ]
+}

@@ -12,8 +12,9 @@ import {mountMonitor,connectWidgets} from './host.mjs';
 
 const home=path.join(os.homedir(),'.gemini');
 const installed=path.join(path.dirname(fileURLToPath(import.meta.url)),'reference');
-const hashes={
-  'app.js':'6dad7512367c7360d411b9e94d51db7a289ae26a0f87b1463749f74a8e1a9018',
+export const referenceHashes={
+  'app.js':'1ec22eb1d2c06b29df1cebd5cf4598245aed8075a6c79fce4f85274bf99004dd',
+  'LICENSE':'ea06b23653cb45b429dadac70d780969387531e54ac16b2e200236426b41b0e7',
   'styles.css':'b3adea8604be7cd3acca8346ec217d1c567ebe75c90f6c124ca5bdb029dd84c7'
 };
 export const displayKeys=('language displayCurrency themeAccent fontScale modernUi experimentalModernUi modelDisplayMode showUpstreamModel '+
@@ -31,16 +32,18 @@ export function referenceAssets() {
   for (const dir of new Set([installed,pinned,source])) {
     if (!fs.existsSync(path.join(dir,'app.js'))) continue;
     const assets={};
-    for (const [file,expected] of Object.entries(hashes)) {
-      const body=fs.readFileSync(path.join(dir,file));
-      if (createHash('sha256').update(body).digest('hex')!==expected) throw new Error('Reference UI hash mismatch: '+file);
+    for (const [file,expected] of Object.entries(referenceHashes)) {
+      const filename=file==='LICENSE' && dir!==installed && dir!==pinned
+        ?path.resolve(dir,'..','..','LICENSE'):path.join(dir,file);
+      const body=fs.readFileSync(filename);
+      const hash=createHash('sha256').update(body).digest('hex');
+      const legacy=file==='app.js' && hash==='6dad7512367c7360d411b9e94d51db7a289ae26a0f87b1463749f74a8e1a9018';
+      if (hash!==expected && !legacy) throw new Error('Reference UI hash mismatch: '+file+'; run node prepare-ui.mjs');
       assets[file]=body.toString('utf8');
     }
-    const license=(dir===installed||dir===pinned)?path.join(dir,'LICENSE'):path.resolve(dir,'..','..','LICENSE');
-    assets.LICENSE=fs.readFileSync(license,'utf8');
     return assets;
   }
-  throw new Error('Usage Monitor 1.6.4 reference UI missing');
+  throw new Error('Usage Monitor 1.6.4 UI missing. Run node prepare-ui.mjs first.');
 }
 export function displayDefaults() {
   let raw={};
@@ -81,10 +84,12 @@ function adapt(source) {
   const marker="patchAttr(cockpitMultiEl,'hidden',!showCockpitMulti);";
   const first=script.indexOf(marker);
   const last=script.indexOf(marker,first+marker.length);
-  if (first<0 || last<0) throw new Error('Unexpected quota template');
-  script=script.slice(0,first)+script.slice(last);
-  swap("if(!showCockpitMulti){\nconst cockpitAccs =", "const unusedPreview =");
-  cut("const unusedPreview =", "patchKeyedList(poolsListEl,poolItems,{", "if(!showCockpitMulti){");
+  if (first<0) throw new Error('Unexpected quota template');
+  if (last>=0) {
+    script=script.slice(0,first)+script.slice(last);
+    swap("if(!showCockpitMulti){\nconst cockpitAccs =", "const unusedPreview =");
+    cut("const unusedPreview =", "patchKeyedList(poolsListEl,poolItems,{", "if(!showCockpitMulti){");
+  }
   swap("const showCockpitMulti = cockpitAccs.length > 0;", "const showCockpitMulti=cockpitAccs.length>0 || (!preview && data?.apiPool?.active);");
   swap("patchAttr(cockpitSection,'hidden',cockpitEntries.length === 0);", "patchAttr(cockpitSection,'hidden',cockpitEntries.length===0 && !state.apiPool?.active);");
   // Reuse the original quota rows at both depths, without duplicating pool members.

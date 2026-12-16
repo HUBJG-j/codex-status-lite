@@ -42,3 +42,12 @@ vault/
 *.mp4
 *.mov
 *.mkv
+
+# Locally assembled upstream UI and release output
+/reference/
+/.reference-*/
+/release/
+/verification/
+/data/
+/runs/
+*.sha256
