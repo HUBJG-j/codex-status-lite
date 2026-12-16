@@ -8,7 +8,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {SessionTracker} from './daemon.mjs';
 import {publicAccounts,readAccounts,poolFromQuota,readUsage,readHistory} from './cockpit.mjs';
-import {parsePoolGroups,preparePool} from './pool.mjs';
+import {parsePoolGroups,preparePool,quotaTone} from './pool.mjs';
 import {readServiceUsage} from './cockpit.mjs';
 import {combineUsage,consumption,normalizeUsage,mergeSession,rangeFor,conversation} from './analytics.mjs';
 import {Monitor} from './monitor.mjs';
@@ -106,6 +106,9 @@ try {
       hourly:{remainingPercent:h,resetAt:hMinutes==null?0:now+hMinutes*60000},
       weekly:{remainingPercent:w,resetAt:wMinutes==null?0:now+wMinutes*60000}
     }}});
+  assert.deepEqual([0,0.01,1,15,30,30.1,100,null,undefined,NaN,-1].map(x=>quotaTone(x)),
+    ['empty','low','low','low','low','good','good','muted','muted','muted','muted']);
+  assert.deepEqual([0,0.5,150,151,null].map(x=>quotaTone(x,500)),['empty','low','low','good','muted']);
   const group=[
     member('both-empty',0,0,1,65),member('paused',80,40,2,4),
     member('unknown-clock',0,80,null,9),member('week-empty',60,0,1,18),
@@ -120,6 +123,15 @@ try {
   assert.deepEqual(order.filter(a=>a.member).map(a=>a.id),
     ['usable','usable-recent','hour-empty','tie','week-empty','both-reverse','both-empty',
      'unknown-clock','unknown','expired','paused']);
+  const toneOf=id=>order.find(a=>a.id===id).member.tone;
+  assert.equal(toneOf('both-empty'),'empty');
+  assert.equal(toneOf('week-empty'),'empty');
+  assert.equal(toneOf('hour-empty'),'empty');
+  assert.equal(toneOf('usable'),'low');
+  assert.equal(toneOf('usable-recent'),'low');
+  assert.equal(toneOf('paused'),'muted');
+  assert.equal(toneOf('unknown'),'muted');
+  assert.equal(toneOf('expired'),'muted');
   assert.equal(order.find(a=>a.id==='both-empty').member.recoveryAt,now+65*60000);
   assert.equal(order.find(a=>a.id==='both-reverse').member.recoveryAt,now+28*60000);
   assert.equal(order.find(a=>a.id==='expired').member.recoveryAt,null);
@@ -130,6 +142,7 @@ try {
   group[0].quota.data.hourly.remainingPercent=100;
   group[0].quota.data.weekly.remainingPercent=100;
   assert.equal(byRecent('both-empty')[0].id,'both-empty','restored balances move up');
+  assert.equal(byRecent('both-empty')[0].member.tone,'good');
   const db=new DatabaseSync(path.join(tmp,'codex_local_access_logs.sqlite'));
   db.exec('CREATE TABLE request_logs(request_id,timestamp,account_id,model_id,input_tokens,output_tokens,cached_tokens,latency_ms,first_response_ms,output_generation_ms,estimated_cost_usd,http_status); CREATE TABLE request_session_lookup(request_id,effective_session_id);');
   const uid='12345678-1234-1234-1234-123456789012';

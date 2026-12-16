@@ -23,7 +23,7 @@ try {
   assert.ok(equal(top,actual.top),'Top-level accounts differ from Cockpit; retry after refresh');
   assert.ok(equal(detail,actual.detail),'Nested members differ from Cockpit; retry after refresh');
   // Independently score the actual desktop DOM against the raw Cockpit windows.
-  const now=Date.now(),rank=new Map();
+  const now=Date.now(),rank=new Map(),tones={good:0,low:0,empty:0,muted:0};
   for (const a of ordered.filter(a=>pool.active && a.member)) {
     const windows=[a.quota?.data?.hourly,a.quota?.data?.weekly];
     const valid=w=>Number.isFinite(w?.remainingPercent)&&(!w.resetAt||w.resetAt>now);
@@ -33,7 +33,19 @@ try {
       if (windows.every(w=>valid(w)&&w.remainingPercent>0)) value=0;
       else if (blocked.length && blocked.every(w=>w.resetAt>now)) value=Math.max(...blocked.map(w=>w.resetAt));
     }
-    rank.set(names([a])[0],value);
+    const label=names([a])[0];
+    rank.set(label,value);
+    const expected=a.member.paused || !a.id?'muted':blocked.length?'empty':
+      value!==0?'muted':windows.some(w=>w.remainingPercent<=30)?'low':'good';
+    const row=actual.colors[actual.detail.indexOf(label)];
+    assert.equal(row.tone,expected,'Quota badge does not match remaining amount');
+    tones[expected]++;
+    for (const [i,field] of ['5h','weekly'].entries()) {
+      const w=windows[i];
+      if (!valid(w) || !row[field]) continue;
+      assert.equal(row[field],w.remainingPercent===0?'empty':w.remainingPercent<=30?'low':'good',
+        'Quota bar does not match its own window');
+    }
   }
   const scores=actual.detail.map(name=>rank.get(name));
   assert.ok(scores.every((v,i)=>i===0||v>=scores[i-1]),'Pool must be available first, then earliest recovery');
@@ -52,7 +64,7 @@ try {
     if (pool.health.cooling) assert.ok(actual.health.includes('冷却 '+pool.health.cooling),'Cooldown changed');
   }
   console.log(JSON.stringify({mode:actual.mode,accounts:accounts.length,boundMembers:pool.count,topLevel:top.length,
-    nested:detail.length,availableFirst:scores.filter(t=>t===0).length,recoveryMinutes,identitiesMatch:true,states:actual.states,duplicates:actual.duplicates,remaining:actual.remaining,
+    nested:detail.length,tones,availableFirst:scores.filter(t=>t===0).length,recoveryMinutes,identitiesMatch:true,states:actual.states,duplicates:actual.duplicates,remaining:actual.remaining,
     native:pool.official,health:pool.health,views:actual.views,quotaMatches:agrees,monitorVersion:actual.version}));
 } finally { c.close(); }
 
@@ -66,7 +78,12 @@ function inspect() {
   const detail=names('.cx-api-children');
   const all=[...top,...detail];
   const values=Array.from(api?.querySelectorAll('.cx-api-value')||[],n=>parseFloat(n.textContent));
-  return {top,detail,version:window.__codexUsagePanelV2?.version,
+  const colors=Array.from(root.querySelectorAll('.cx-api-children .cockpit-multi-account'),row=>({
+    tone:row.querySelector('.cx-member-status')?.dataset.tone,
+    '5h':row.querySelector('[data-win-kind="5h"] .progress-fill')?.dataset.cxQuota,
+    weekly:row.querySelector('[data-win-kind="weekly"] .progress-fill')?.dataset.cxQuota
+  }));
+  return {top,detail,colors,version:window.__codexUsagePanelV2?.version,
     masked:d.getElementById('cx-mask')?.textContent==='显示邮箱',
     duplicates:all.length-new Set(all).size,mode:api?.dataset.mode||'direct',apiFirst:Boolean(api && root.firstElementChild===api),
     remaining:values,health:api?.querySelector('.cx-api-meta')?.textContent,

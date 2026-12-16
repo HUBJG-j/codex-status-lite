@@ -1,6 +1,6 @@
 // Browser-side mount. UI lives in a dedicated document, capsule in a shadow root.
 // The transport only accepts typed requests for the visible local monitor.
-export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
+export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange,quotaTone) {
   'use strict';
   const key='__codexUsagePanelV2';
   const createdAt=Date.now();
@@ -187,7 +187,13 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   let manualRefresh=false;
   on(d,'click',e=>{if (e.target.closest?.('[aria-label="刷新 Cockpit Tools 多账号额度"]') && e.isTrusted) manualRefresh=true;},{capture:true});
   const bridge={
-    arrange,
+    arrange:(...args)=>arrange(...args,quotaTone),
+    markQuota(remaining,...nodes) {
+      const tone=quotaTone(remaining);
+      for (const node of nodes) {
+        if (node && node.dataset.cxQuota!==tone) node.dataset.cxQuota=tone;
+      }
+    },
     get settings(){return settings;},get mode(){return mode;},
     async api(route,{body}={}) {
       const [path,query]=route.split('?');

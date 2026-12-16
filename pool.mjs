@@ -1,5 +1,14 @@
 import {poolFromQuota} from './cockpit.mjs';
 
+// Shared by the data model and the isolated renderer. A true zero is the
+// only exhausted state, even if a positive fraction would display as 0%.
+export function quotaTone(remaining,capacity=100) {
+  if (!Number.isFinite(remaining) || !Number.isFinite(capacity) ||
+      capacity<=0 || remaining<0 || remaining>capacity) return 'muted';
+  if (remaining===0) return 'empty';
+  return remaining<=capacity*0.30?'low':'good';
+}
+
 export function parsePoolGroups(labels) {
   const groups=[];
   if (!Array.isArray(labels)) return groups;
@@ -57,7 +66,7 @@ export function preparePool(accounts,members,native,boundId,latestId,now=Date.no
     if (!row) {
       missing++;
       if (active) ordered.push({email:'未识别的绑定账号 '+missing,name:'',alias:ordered.length+1,
-        subscriptionTier:'Codex',points:[],member:{reason:'账号缺失',tone:'warn'}});
+        subscriptionTier:'Codex',points:[],member:{reason:'账号缺失',tone:'muted'}});
       continue;
     }
     const pool=poolFromQuota(row.quota,now);
@@ -71,9 +80,16 @@ export function preparePool(accounts,members,native,boundId,latestId,now=Date.no
     else if (pool.remainingPct===0 || pool.weeklyRemainingPct===0) {
       exhausted++;
       reason=pool.weeklyRemainingPct===0?(pool.remainingPct===0?'5h、周额度已用尽':'周额度已用尽'):'5h 已用尽';
-      tone='warn';
-    } else if (pool.has5h && pool.hasWeekly) available++;
-    else {reason='部分额度未知';tone='muted';}
+      tone='empty';
+    } else if (pool.has5h && pool.hasWeekly) {
+      available++;
+      const low5h=quotaTone(pool.remainingPct)==='low';
+      const lowWeek=quotaTone(pool.weeklyRemainingPct)==='low';
+      if (low5h || lowWeek) {
+        tone='low';
+        reason=low5h && lowWeek?'5h、周额度偏低':low5h?'5h 额度偏低':'周额度偏低';
+      }
+    } else {reason='部分额度未知';tone='muted';}
     row.member={reason,tone,paused:Boolean(entry.paused),recent:active && row.id===latestId,
       usable:!entry.paused && pool.remainingPct>0 && pool.weeklyRemainingPct>0,
       recoveryAt:entry.paused?null:recoveryTime(pool)};

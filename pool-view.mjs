@@ -1,6 +1,6 @@
 // Use the original list renderer for both levels. Keep an independent keyed list per
 // parent so refreshes do not move live elements out of the original renderer's cache.
-export function arrangePool(parent,list,rows,pool,patch,original) {
+export function arrangePool(parent,list,rows,pool,patch,original,quotaTone) {
   const doc=parent.ownerDocument;
   const make=(name,cls,text='')=>{
     const node=doc.createElement(name);
@@ -97,7 +97,9 @@ export function arrangePool(parent,list,rows,pool,patch,original) {
         const fill=make('span','cx-api-fill');
         const p=val==null?0:Math.min(100,val/Math.max(1,g.count));
         fill.style.width=p+'%';
-        if (p<=15) fill.classList.add('is-low');
+        const tone=quotaTone(val,g.count*100);
+        cell.dataset.cxQuota=tone;
+        if (tone==='empty' || tone==='low') cell.title=tone==='empty'?'额度已用尽':'剩余额度偏低（不超过总容量的 30%）';
         track.append(fill);
         cell.append(top,track);
         line.append(cell);
@@ -144,10 +146,19 @@ export const poolCSS=[
   '.cx-api-groups{display:grid;gap:9px;width:100%}.cx-api-plan{gap:15px}.cx-api-tier{font-weight:600;color:var(--text-secondary);font-size:11px}',
   '.cx-api-cell{flex:1;display:grid;gap:5px;font-variant-numeric:tabular-nums}.cx-api-top{justify-content:space-between;color:var(--text-secondary)}',
   '.cx-api-track{display:block;overflow:hidden;border-radius:6px;background:color-mix(in srgb,currentColor 9%,transparent);height:5px}',
-  '.cx-api-fill{display:block;background:var(--accent-primary,#276bdf);height:100%;border-radius:6px}.cx-api-fill.is-low{background:#eb9630}',
+  '.cx-api-fill{display:block;background:var(--accent-primary,#276bdf);height:100%;border-radius:6px}',
   '.cx-api-meta,.cx-api-note{color:var(--text-secondary);font-size:11px}.cx-api-note{line-height:1.6;padding:6px 10px}',
   '.cx-api-submenu{border-inline-start:2px solid color-mix(in srgb,var(--accent-primary,#3478eb) 25%,transparent);margin:4px 0 4px 9px;padding-inline-start:7px}',
-  '.cx-member-status{font-size:11px;line-height:1.5;flex-shrink:0;color:var(--text-secondary);font-weight:500}.cx-member-status[data-tone=good]{color:light-dark(#087957,#54cda1)}.cx-member-status[data-tone=warn]{color:light-dark(#a5510d,#ffba71)}',
+  '.cx-member-status{font-size:11px;line-height:1.5;flex-shrink:0;color:var(--text-secondary);font-weight:500}.cx-member-status[data-tone=good]{color:light-dark(#087957,#54cda1)}',
+  ':root{--cx-low-ink:#995000;--cx-low-bar:#e28a10;--cx-empty-ink:#bd242b;--cx-empty-bar:#dc3545}',
+  ':root[data-cx-theme=dark]{--cx-low-ink:#ffbf64;--cx-low-bar:#f5a623;--cx-empty-ink:#ff9399;--cx-empty-bar:#ff616c}',
+  '[data-cx-quota=low],.cx-member-status[data-tone=low]{--cx-ink:var(--cx-low-ink);--cx-bar:var(--cx-low-bar)}',
+  '[data-cx-quota=empty],.cx-member-status[data-tone=empty]{--cx-ink:var(--cx-empty-ink);--cx-bar:var(--cx-empty-bar)}',
+  '.cx-member-status:is([data-tone=low],[data-tone=empty]){color:var(--cx-ink);background:color-mix(in srgb,var(--cx-bar) 10%,transparent);padding:1px 6px;border-radius:5px;font-weight:600}',
+  ':is([data-cx-quota=low],[data-cx-quota=empty]):is(.quota-win-pct,.quota-ring-pct,.settings-account-quota),.cx-api-cell:is([data-cx-quota=low],[data-cx-quota=empty]) .cx-api-value{color:var(--cx-ink)!important;font-weight:600}',
+  '.progress-fill:is([data-cx-quota=low],[data-cx-quota=empty]),.cx-api-cell:is([data-cx-quota=low],[data-cx-quota=empty]) .cx-api-fill{background:var(--cx-bar)!important}',
+  '.quota-ring-fill:is([data-cx-quota=low],[data-cx-quota=empty]){stroke:var(--cx-bar)!important}',
+  '.progress-track[data-cx-quota=empty],.cx-api-cell[data-cx-quota=empty] .cx-api-track{background:repeating-linear-gradient(125deg,color-mix(in srgb,var(--cx-bar) 14%,transparent) 0 4px,color-mix(in srgb,var(--cx-bar) 29%,transparent) 4px 6px)!important}',
   '.cx-api [hidden],.cx-member-status[hidden],.cockpit-multi-list[hidden],.account-cards-stack[hidden]{display:none!important}',
   '@media(max-width:420px){.cx-api-plan{gap:9px}.cx-api-tier{max-width:50px}.cx-api-top{font-size:11px}.cx-api-toggle{padding:8px}.cx-api-head{gap:4px}.cockpit-multi-acc-head{flex-wrap:wrap}}'
 ].join('\n');

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {quotaTone} from './pool.mjs';
 import {arrangePool,poolCSS} from './pool-view.mjs';
 import {mountMonitor,connectWidgets} from './host.mjs';
 
@@ -90,6 +91,12 @@ function adapt(source) {
   swap("state.cockpitAccounts = Array.isArray(result?.cockpitAccounts)", "state.apiPool=result?.apiPool;\nstate.cockpitAccounts = Array.isArray(result?.cockpitAccounts)");
   swap("isCurrent: Boolean(acc.isCurrent),\nisCockpit: true,", "isCurrent: Boolean(acc.isCurrent),\nmember:acc.member,\nisCockpit:true,");
   swap("patchKeyedList(cockpitCardsHost,cockpitEntries,{","bridge.arrange(cockpitSection,cockpitCardsHost,cockpitEntries,state.apiPool,patchKeyedList,{");
+  // The stock panel maps the bottom 15% to the same color as zero.
+  // Use the unrounded remaining amount even in "used" mode and ring layouts.
+  swap("const stage = hasData ? resolveMetricStageStyle('quota',usedVal,settings): null;",
+    "bridge.markQuota(hasData?remVal:null,trackEl,fillEl,pctEl,ringPctEl,ringFillEl);\nconst stage = hasData ? resolveMetricStageStyle('quota',usedVal,settings): null;");
+  swap("patchAttr(wrapEl,'hidden',!hasData);\nif(!hasData)return;\nconst clamped =",
+    "patchAttr(wrapEl,'hidden',!hasData);\nbridge.markQuota(hasData?remVal:null,quotaLabelEl,fillEl,fillEl.parentElement);\nif(!hasData)return;\nconst clamped =");
   swap("'ovMetric.ttft': '首字延迟'", "'ovMetric.ttft': '首响应延迟'");
   swap("'ovMetric.step_cost': '本次费用'", "'ovMetric.step_cost': '本次估算费用'");
   swap('scope.add(startAsyncTelemetryLoop(2000));','');
@@ -138,5 +145,5 @@ export function buildPanelScript(assets=referenceAssets(),defaults=displayDefaul
     'const [setTimeout,clearTimeout,setInterval,clearInterval,requestAnimationFrame,cancelAnimationFrame,getComputedStyle,matchMedia]=["setTimeout","clearTimeout","setInterval","clearInterval","requestAnimationFrame","cancelAnimationFrame","getComputedStyle","matchMedia"].map(x=>window[x].bind(window));\n'+
     bundle+'\n}';
   return '('+mountMonitor.toString()+')('+[runUI,connectWidgets.toString(),JSON.stringify(assets['styles.css']+'\n'+poolCSS),
-    JSON.stringify(defaults),JSON.stringify(displayKeys),arrangePool.toString()].join(',')+')';
+    JSON.stringify(defaults),JSON.stringify(displayKeys),arrangePool.toString(),quotaTone.toString()].join(',')+')';
 }
