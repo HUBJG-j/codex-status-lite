@@ -3,7 +3,9 @@
 export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   'use strict';
   const key='__codexUsagePanelV2';
-  window[key]?.dispose();
+  const createdAt=Date.now();
+  const standalone=document.documentElement.dataset.monitorStandalone==='true';
+  try { window[key]?.dispose?.(); } catch {}
   const controller=new AbortController();
   const on=(el,event,fn,opts={})=>el.addEventListener(event,fn,{...opts,signal:controller.signal});
   const host=document.createElement('div');
@@ -16,6 +18,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   const styles=document.createElement('style');
   styles.textContent=css;
   shadow.append(styles);
+  document.getElementById('cx-monitor-panel')?.remove();
   const frame=document.createElement('iframe');
   frame.id='cx-monitor-panel';
   frame.title='用量与速度监控';
@@ -59,7 +62,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   let prefs={};
   const pick=patch=>Object.fromEntries(displayKeys.filter(k=>Object.hasOwn(patch,k)).map(k=>[k,patch[k]]));
   try { prefs=JSON.parse(localStorage.getItem(prefsKey)||'{}')||{}; } catch {}
-  let masked=Boolean(prefs.masked);
+  let masked=prefs.masked===undefined?standalone:Boolean(prefs.masked);
   let settings={...defaults,...pick(prefs),windowMountMode:'sidebar',pluginUpdateMode:'off',
     riskyFeaturesEnabled:false,developerModeEnabled:false,accountSwitchRiskAccepted:false,
     enableWindowOverlay:false,showStepSafetyReview:false};
@@ -67,18 +70,23 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   let alive=true,mode='closed',timer,leaveTimer,periodic,lastPoll=0,lastId='',sequence=0,appEvents;
   let waiting=[],pending=new Map(),epoch=0;
   const getActive=()=>{
-    const item=document.querySelector('[data-app-action-sidebar-thread-id][aria-current="page"],[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id],[aria-current][data-app-action-sidebar-thread-id]');
+    const item=document.querySelector('[aria-current="page"][data-app-action-sidebar-thread-id],[aria-current="page"][data-sidebar-archive-thread-id]')||
+      document.querySelector('[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id],[aria-current="page"][data-thread-id],a[aria-current="page"][href*="/thread/"]');
     const uuid=/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i;
-    const id=[item?.getAttribute('data-sidebar-archive-thread-id'),item?.getAttribute('data-app-action-sidebar-thread-id'),location.pathname]
+    const id=[item?.getAttribute('data-sidebar-archive-thread-id'),item?.getAttribute('data-app-action-sidebar-thread-id'),item?.getAttribute('data-thread-id'),item?.getAttribute('href'),location.pathname]
       .map(value=>value?.match(uuid)?.[0]).find(Boolean)||'';
     return {id,title:String(item?.getAttribute('data-app-action-sidebar-thread-title')||document.title).slice(0,300)};
   };
   function layout() {
     if (!alive) return;
-    const header=document.querySelector('header.shell-header-controls');
+    const header=[...document.querySelectorAll('header.shell-header-controls,[data-codex-titlebar],[data-testid="thread-header"],[data-app-shell-header]')]
+      .find(el=>el.clientWidth>130 && el.clientHeight>0 && el.clientHeight<120);
     const bounds=header?.getBoundingClientRect();
-    const composer=[...document.querySelectorAll('[data-codex-composer-root]')].find(el=>el.clientWidth && el.clientHeight);
-    if (!bounds?.width && !composer) { host.style.visibility='hidden'; if (mode!=='closed') hide(); return; }
+    const composer=[...document.querySelectorAll('[data-codex-composer-root],[data-testid="composer-root"],[data-composer-placement],[role="textbox"][contenteditable="true"]')]
+      .find(el=>el.clientWidth>100 && el.clientHeight>0 && el.getBoundingClientRect().top>65);
+    // Called only after the desktop host has been identified. A new layout can
+    // remove both known anchors; retain a compact corner entry.
+    host.dataset.anchor=bounds?.width?'titlebar':composer?'composer':'floating';
     let right=16,top=9;
     host.dataset.layout='wide';
     const width=host.offsetWidth||220;
@@ -98,7 +106,20 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
       const rect=composer.getBoundingClientRect();
       top=Math.max(2,rect.top-32);
       right=Math.max(10,innerWidth-rect.right);
+    } else {
+      top=Math.max(8,innerHeight-48);
+      right=16;
+      host.dataset.layout=innerWidth<450?'minimal':'wide';
+      host.style.setProperty('background','Canvas');
+      host.style.setProperty('box-shadow','0 1px 10px #0002');
+      host.style.borderRadius='9px';
     }
+    if (host.dataset.anchor!=='floating') {
+      host.style.removeProperty('background');
+      host.style.removeProperty('box-shadow');
+    }
+    top=Math.max(2,Math.min(top,innerHeight-32));
+    right=Math.min(right,Math.max(8,innerWidth-host.offsetWidth-6));
     host.style.top=Math.round(top)+'px';
     host.style.right=Math.round(right)+'px';
     host.style.visibility='visible';
@@ -113,12 +134,22 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
     host.style.setProperty('--text-secondary',dark?'#c4c4c8':'#55575c');
     host.style.setProperty('--text-primary',dark?'#f5f5f6':'#222326');
     if (mode==='closed') return;
+    if (standalone) {
+      const width=Math.min(innerWidth-16,Math.max(580,Number(settings.popoverWidth)||760));
+      frame.style.width=width+'px';
+      frame.style.height=Math.max(155,innerHeight-72)+'px';
+      frame.style.top='56px';
+      frame.style.right=(innerWidth-width)/2+'px';
+      frame.style.bottom='auto';
+      frame.style.colorScheme=color;
+      return;
+    }
     const hoverMode=mode!=='panel';
     const wide=mode==='multi'?400:hoverMode?522:(Number(settings.popoverWidth)||580);
     const panelWidth=Math.min(innerWidth-16,Math.max(320,wide));
     const anchor=host.getBoundingClientRect();
     const above=anchor.top>innerHeight*0.5;
-    const maxHeight=Math.max(160,(above?anchor.top:innerHeight-anchor.bottom)-16);
+    const maxHeight=Math.max(80,(above?anchor.top:innerHeight-anchor.bottom)-16);
     frame.style.width=panelWidth+'px';
     frame.style.right=Math.max(8,Math.min(innerWidth-panelWidth-8,right))+'px';
     frame.style.height=Math.min(maxHeight,hoverMode?Math.max(120,hover.scrollHeight+2):820)+'px';
@@ -169,7 +200,10 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
           accounts.textContent='Cockpit · '+info.count+' 账号';
           const times='额度 '+time(info.quotaAt)+'  ·  用量 '+time(info.historyAt);
           status.textContent=info.issue||times;
-          status.title=times+'\nCockpit 会话索引 '+time(info.indexAt)+'；同时合并 API 服务请求并去重。\n速度为输出量 ÷ 耗时，首响应与估算费用来自 Cockpit，不是订阅账单。缺失显示 —。';
+          status.style.color=info.issue?'#c47719':'';
+          host.dataset.source=info.issue?'degraded':'ok';
+          host.title=info.issue||'用量与速度监控';
+          status.title=(standalone?'独立模式 · 默认显示 Cockpit 最近记录的会话。\n':'')+(info.issue?info.issue+' · 最近成功 '+time(info.lastSuccess)+'\n':'')+times+'\nCockpit 会话索引 '+time(info.indexAt)+'；同时合并 API 服务请求并去重。\n速度为输出量 ÷ 耗时，首响应与估算费用来自 Cockpit，不是订阅账单。缺失显示 —。';
           if (data.activeConversation) {
             const active=data.activeConversation;
             if (active.agents?.[0]) active.agents[0].recentSteps=active.recentSteps;
@@ -221,7 +255,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
   on(frame,'mouseenter',()=>{if (mode==='hover' && settings.hoverInteractive===false) hide(); else cancelLeave();});
   on(frame,'mouseleave',leave);
   on(window,'resize',layout);
-  on(document,'pointerdown',e=>{if(!e.composedPath().includes(host)&&e.target!==frame) hide();},{capture:true});
+  on(document,'pointerdown',e=>{if(!standalone && !e.composedPath().includes(host)&&e.target!==frame) hide();},{capture:true});
   const escape=e=>{if(e.key==='Escape' && mode!=='closed' && !e.defaultPrevented){hide();e.preventDefault();e.stopPropagation();}};
   on(document,'keydown',escape);
   on(d,'keydown',escape);
@@ -236,22 +270,25 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
     clearTimeout(timer);clearTimeout(leaveTimer);
     for (const item of pending.values()) clearTimeout(item.timeout);
     pending.clear();
-    appEvents?.dispose();
+    try { appEvents?.dispose(); } catch {}
     host.remove();frame.remove();
     if (window[key]?.dispose===dispose) delete window[key];
   }
   window[key]={
     dispose,
+    open:()=>show('panel'),
     poll() {
       lastPoll=Date.now();
+      if (!host.isConnected || !frame.isConnected || frame.contentDocument!==d ||
+          !d.getElementById('app-root') || !shadow.querySelector('.wm-capsule-btn') ||
+          (Date.now()-createdAt>3500 && !d.querySelector('#app-root .app-shell'))) return {intact:false};
       const active=getActive();
       if (active.id!==lastId) {
         if (lastId) appEvents?.follow();
         lastId=active.id;
       }
-      const batch=waiting;
-      waiting=[];
-      return {...active,batch,mode,version:window[key]?.version};
+      const batch=waiting.splice(0,20);
+      return {...active,batch,mode,version:window[key]?.version,intact:true,anchor:host.dataset.anchor};
     },
     deliver(batch) {
       for (const [id,data] of batch) {
@@ -275,7 +312,7 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
     let count=0;
     periodic=setInterval(()=>{
       if (!alive) return;
-      if (!host.isConnected || !frame.isConnected || Date.now()-lastPoll>60000) {dispose();return;}
+      if (!host.isConnected || !frame.isConnected || frame.contentDocument!==d || Date.now()-lastPoll>60000) {dispose();return;}
       layout();
       if (!pending.size && ++count%2===0) appEvents.fetch();
     },1000);

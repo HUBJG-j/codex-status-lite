@@ -25,7 +25,8 @@ export const displayKeys=('language displayCurrency themeAccent fontScale modern
 
 export function referenceAssets() {
   const source=process.env.CODEX_MONITOR_REFERENCE || path.join(home,'config','plugins','usage-monitor','sidecars','panel');
-  for (const dir of [installed,source]) {
+  const pinned=path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local'),'Programs','CodexStatusLite','reference');
+  for (const dir of new Set([installed,pinned,source])) {
     if (!fs.existsSync(path.join(dir,'app.js'))) continue;
     const assets={};
     for (const [file,expected] of Object.entries(hashes)) {
@@ -33,7 +34,7 @@ export function referenceAssets() {
       if (createHash('sha256').update(body).digest('hex')!==expected) throw new Error('Reference UI hash mismatch: '+file);
       assets[file]=body.toString('utf8');
     }
-    const license=dir===installed?path.join(dir,'LICENSE'):path.resolve(dir,'..','..','LICENSE');
+    const license=(dir===installed||dir===pinned)?path.join(dir,'LICENSE'):path.resolve(dir,'..','..','LICENSE');
     assets.LICENSE=fs.readFileSync(license,'utf8');
     return assets;
   }
@@ -108,6 +109,14 @@ function adapt(source) {
   swap("hiddenChannelSet.has(entry.ch.key)||(Boolean(cfg.hideZeroChannels)&& val <= 0)","hiddenChannelSet.has(entry.ch.key)||val<=0");
   swap("'ctx.ch.userInput': '用户消息'","'ctx.ch.userInput': '新输入'");
   swap("'ctx.ch.toolResults': '工具结果'","'ctx.ch.toolResults': '缓存读取'");
+  // An indexed conversation may not include a context limit. Never show the
+  // reference panel's hard-coded 256k fallback as the actual Codex capacity.
+  swap("conversationKey,\nstepCount,\nusedPct,\ndashOffset,", "conversationKey,\nstepCount,\nunknownContext:!ctx.limitTokens,\nusedPct,\ndashOffset,");
+  swap("if(!slotCtx.hasTelemetry){\nreturn{\nhidden: false,\nmetric: 'context',",
+    "if(!slotCtx.hasTelemetry || slotCtx.unknownContext){\nreturn{\nhidden:false,\nmetric:'context',");
+  swap("patchAttr(ctxSegmentBar.el,'hidden',!showBar);","patchAttr(ctxSegmentBar.el,'hidden',!showBar || !ctx.limitTokens);");
+  swap("valueText: isCompactUnit ? String(usedPct):", "valueText: !ctx.limitTokens?'—':isCompactUnit ? String(usedPct):");
+  swap("subText: t('ovMetric.subCtxRatio',{", "subText: !ctx.limitTokens?'':t('ovMetric.subCtxRatio',{");
   swap('patchText(ctxCapSpan,', "patchText(ctxCapSpan,!ctx.limitTokens?'—':");
   swap("patchText(ctxPctSpan,showCapacity ?", "patchText(ctxPctSpan,!ctx.limitTokens?'':showCapacity ?");
   swap('return Boolean(SHOW_ACCOUNT_TAB && (isRiskyFeaturesGateOpen(settings)|| isCockpitAccountsDetected()));','return SHOW_ACCOUNT_TAB;');

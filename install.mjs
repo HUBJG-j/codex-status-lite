@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {buildPanelScript,referenceAssets} from './panel.mjs';
+import {isMonitorProcess} from './process-state.mjs';
 
 const src=path.dirname(fileURLToPath(import.meta.url));
 const local=process.env.LOCALAPPDATA || path.join(os.homedir(),'AppData','Local');
@@ -13,6 +14,8 @@ const state=path.join(local,'CodexStatusLite');
 const runKey='HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const files=['daemon.mjs','uninstall.mjs','package.json','README.md','launch.vbs'];
 const modules=['cockpit.mjs','analytics.mjs','monitor.mjs','panel.mjs','host.mjs','pool.mjs','pool-status.ps1','pool-view.mjs'];
+const resilient=['compat.mjs','desktop.mjs','process-state.mjs','standalone.mjs','status.mjs'];
+const launchers=['Open Monitor.vbs','Monitor Status.vbs'];
 const refFiles=['app.js','styles.css','LICENSE'].map(name=>path.join('reference',name));
 const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -28,6 +31,7 @@ function bundleAt(dir) {
   const pkg=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
   if (pkg.name!=='codex-status-lite') throw new Error('Unexpected package');
   const names=pkg.version.startsWith('1.')?files:[...files,...(pkg.version==='2.0.0'?modules.slice(0,5):modules),...refFiles];
+  if (!/^(1\.|2\.[01]\.)/.test(pkg.version)) names.push(...resilient,...launchers);
   for(const name of names) {
     const st=fs.lstatSync(path.join(dir,name));
     if (!st.isFile()||!st.size) throw new Error('Missing '+name);
@@ -37,14 +41,18 @@ function bundleAt(dir) {
 function stage(dir) {
   const assets=referenceAssets();
   new Function(buildPanelScript(assets,{})); // parse only: never execute the UI in Node
-  copyChecked(src,dir,[...files.slice(0,4),...modules]);
+  copyChecked(src,dir,[...files.slice(0,4),...modules,...resilient]);
   fs.mkdirSync(path.join(dir,'reference'),{recursive:true});
   for(const [name,data] of Object.entries(assets)) fs.writeFileSync(path.join(dir,'reference',name),data);
   const quote=s=>'Chr(34) & "'+s.replaceAll('"','""')+'" & Chr(34)';
-  const cmd=quote(process.execPath)+' & " " & '+quote(path.join(dest,'daemon.mjs'));
-  fs.writeFileSync(path.join(dir,'launch.vbs'),'Set sh = CreateObject("WScript.Shell")\r\ncmd = '+cmd+'\r\nsh.Run cmd, 0, False\r\n');
+  for (const [launcher,main] of [['launch.vbs','daemon.mjs'],[launchers[0],'standalone.mjs'],[launchers[1],'status.mjs']]) {
+    const cmd=quote(process.execPath)+' & " " & '+quote(path.join(dest,main));
+    const script='Set sh = CreateObject("WScript.Shell")\r\ncmd = '+cmd+'\r\n'+
+      (main==='status.mjs'?'sh.Run cmd & " --show", 0, False':'sh.Run cmd, 0, False')+'\r\n';
+    fs.writeFileSync(path.join(dir,launcher),'\uFEFF'+script,'utf16le');
+  }
   execFileSync(process.execPath,['--input-type=module','-e',
-    "import {referenceAssets} from './panel.mjs';import './daemon.mjs';referenceAssets()"],{cwd:dir,windowsHide:true});
+    "import {referenceAssets} from './panel.mjs';import './daemon.mjs';import './standalone.mjs';import './status.mjs';referenceAssets()"],{cwd:dir,windowsHide:true});
 }
 
 function stopInstalled() {
@@ -52,13 +60,7 @@ function stopInstalled() {
   if (!fs.existsSync(pidFile)) return;
   const pid=Number(fs.readFileSync(pidFile,'utf8'));
   if (!Number.isSafeInteger(pid)||pid<=0) throw new Error('Invalid daemon PID');
-  const line=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-    '(Get-CimInstance Win32_Process -Filter "ProcessId='+pid+' AND Name=\'node.exe\'").CommandLine'],
-    {encoding:'utf8',windowsHide:true,timeout:10000}).trim();
-  if (!line) return;
-  if (!line.toLowerCase().endsWith(('"'+path.join(dest,'daemon.mjs')+'"').toLowerCase())) {
-    throw new Error('PID does not belong to installed monitor');
-  }
+  if (!isMonitorProcess(pid)) return;
   process.kill(pid);
 }
 function launch() {
@@ -79,6 +81,9 @@ function deploy() {
       copyChecked(backup,staging,bundleAt(backup));
     } else stage(staging);
     const names=bundleAt(staging);
+    if (names.includes('desktop.mjs')) execFileSync(process.execPath,['--input-type=module','-e',
+      "import './daemon.mjs';import './standalone.mjs';import './status.mjs';import{referenceAssets}from'./panel.mjs';referenceAssets();"],
+      {cwd:staging,windowsHide:true});
     execFileSync(process.execPath,['--check','daemon.mjs'],{cwd:staging,windowsHide:true});
     console.log('Validated '+names.length+' files; daemon SHA256 '+hash(path.join(staging,'daemon.mjs')));
     if (mode?.startsWith('--check')) return;

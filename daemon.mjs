@@ -4,8 +4,8 @@ import { Monitor } from './monitor.mjs';
 import { buildPanelScript } from './panel.mjs';
 import path from 'node:path';
 import os from 'node:os';
-import http from 'node:http';
-import { execFileSync } from 'node:child_process';
+import {currentPorts,targets,chooseTarget,identifyPage,DesktopLink} from './desktop.mjs';
+import {isMonitorProcess} from './process-state.mjs';
 
 const HOME = os.homedir();
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, '.codex');
@@ -14,14 +14,13 @@ const INDEX_FILE = path.join(CODEX_HOME, 'session_index.jsonl');
 const APP_DIR = path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'CodexStatusLite');
 const PID_FILE = path.join(APP_DIR, 'daemon.pid');
 const LOG_FILE = path.join(APP_DIR, 'daemon.log');
-const PORTS = [9229, 9230, 9231, 9232, 9233, 12123];
-const discoveredPorts = new Set();
-let lastDiscoveryAt = 0;
-const POLL_MS = 450;
+const HEALTH_FILE=path.join(APP_DIR,'health.json');
 const TAIL_BYTES = 8 * 1024 * 1024;
 
 let stopping = false;
-let cdp = null;
+let link;
+let lastHealthAt=0;
+let previousHealth='';
 let lastLogAt = 0;
 let lastLogMsg = '';
 
@@ -39,64 +38,42 @@ function log(msg) {
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
-function httpJson(url, timeout) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, { timeout: timeout || 700 }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { if (body.length < 2000000) body += chunk; });
-      res.on('end', () => {
-        try { resolve({ status: res.statusCode, json: JSON.parse(body) }); }
-        catch (err) { reject(err); }
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+async function findCodexTarget() {
+  return chooseTarget(await currentPorts(),targets,async target=>{
+    const client=new CdpClient(target.webSocketDebuggerUrl);
+    try { return await client.evaluate(identifyPage); }
+    finally { client.close(); }
   });
 }
 
-function discoverCodexDebugPorts() {
-  if (Date.now() - lastDiscoveryAt < 30000) return;
-  lastDiscoveryAt = Date.now();
-  try {
-    const ps = "Get-CimInstance Win32_Process -Filter \"Name='ChatGPT.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }";
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
-    for (const line of out.split(/\r?\n/)) {
-      const re = /--remote-debugging-port=(\d+)/g;
-      let m;
-      while ((m = re.exec(line))) {
-        const port = Number(m[1]);
-        if (Number.isInteger(port) && port > 0 && port < 65536) discoveredPorts.add(port);
-      }
-    }
-  } catch {}
+function openMonitorLink(found) {
+  const client=new CdpClient(found.target.webSocketDebuggerUrl);
+  const ref='window.__codexUsagePanelV2';
+  return {
+    ready:()=>client.ws?.readyState===1,
+    close:()=>client.close(),
+    poll:()=>client.evaluate(ref+'?.poll?.()'),
+    identify:()=>client.evaluate(identifyPage),
+    mount:(script,stamp)=>client.evaluate(script+';'+ref+'.version='+JSON.stringify(stamp)),
+    deliver:answers=>client.evaluate(ref+'?.deliver('+JSON.stringify(answers)+')')
+  };
 }
 
-async function findCodexTarget() {
-  let ports = Array.from(new Set([...PORTS, ...discoveredPorts]));
-  for (const port of ports) {
-    try {
-      const res = await httpJson('http://127.0.0.1:' + port + '/json', 600);
-      if (res.status !== 200 || !Array.isArray(res.json)) continue;
-      const target = res.json.find((item) => item && item.type === 'page'
-        && typeof item.url === 'string' && item.url.startsWith('app://-/')
-        && typeof item.webSocketDebuggerUrl === 'string');
-      if (target) return { port, target };
-    } catch {}
-  }
-  discoverCodexDebugPorts();
-  const extra = Array.from(discoveredPorts).filter((port) => !PORTS.includes(port));
-  for (const port of extra) {
-    try {
-      const res = await httpJson('http://127.0.0.1:' + port + '/json', 600);
-      if (res.status !== 200 || !Array.isArray(res.json)) continue;
-      const target = res.json.find((item) => item && item.type === 'page'
-        && typeof item.url === 'string' && item.url.startsWith('app://-/')
-        && typeof item.webSocketDebuggerUrl === 'string');
-      if (target) return { port, target };
-    } catch {}
-  }
-  return null;
+function recordHealth() {
+  if (!link || !monitor) return;
+  const now=Date.now();
+  const source=monitor.source;
+  const flag=[link.state,link.anchor,source.issue,link.mounted,source.accounts.length,source.members?.length].join('|');
+  if (flag===previousHealth && now-lastHealthAt<30000) return;
+  const health={time:new Date(now).toISOString(),pid:process.pid,state:link.state,anchor:link.anchor,
+    mounts:link.mounted,failures:link.failures,cockpit:source.issue||(!source.updated?'waiting':'ok'),
+    accounts:source.accounts.length,members:source.members?.length??null,
+    lastSuccess:source.lastSuccess?new Date(source.lastSuccess).toISOString():null};
+  try {
+    fs.writeFileSync(HEALTH_FILE+'.tmp',JSON.stringify(health,null,2));
+    fs.renameSync(HEALTH_FILE+'.tmp',HEALTH_FILE);
+    previousHealth=flag;lastHealthAt=now;
+  } catch { /* a diagnostic file must never take down the monitor */ }
 }
 
 class CdpClient {
@@ -419,27 +396,13 @@ function runningSessions() {
   }
   monitor.running=running;
 }
-const panelRef='window.__codexUsagePanelV2';
 function lookup(id) {
   const file=sessionFileForId(id);
   return file?getTracker(file):null;
 }
 
 async function tick() {
-  if (!cdp || cdp.client.ws?.readyState!==1) {
-    if (cdp) cdp.client.close();
-    cdp=null;
-    const found=await findCodexTarget();
-    if (!found) return;
-    cdp={port:found.port,client:new CdpClient(found.target.webSocketDebuggerUrl)};
-    log('attached to Codex CDP port '+found.port);
-  }
-  let state=await cdp.client.evaluate(panelRef+'?.poll()');
-  if (!state || state.version!==process.pid) {
-    uiCode??=buildPanelScript();
-    await cdp.client.evaluate(uiCode+';window.__codexUsagePanelV2.version='+process.pid);
-    state=await cdp.client.evaluate(panelRef+'?.poll()');
-  }
+  const state=await link.poll();
   if (!state?.batch?.length) return;
   loadThreadIndex();
   const byTitle=indexMap.get(state.title);
@@ -449,27 +412,28 @@ async function tick() {
   const batch=state.batch.slice(0,20);
   const force=batch.some(req=>new URLSearchParams(req.query).get('force')==='1');
   const refresh=monitor.refresh(force);
-  if (force || !monitor.source.updated) await refresh;
+  // Never hold the UI connection hostage to an installer locking the Cockpit CLI.
+  if (force || !monitor.source.updated) await Promise.race([refresh,sleep(1250)]);
   const answers=batch.map(req=>{
     try { return [req.id,monitor.respond(req,id,titles,lookup)]; }
     catch { log('Could not prepare monitor data'); return [req.id,null]; }
   });
-  await cdp.client.evaluate(panelRef+'?.deliver('+JSON.stringify(answers)+')');
+  await link.deliver(answers);
 }
 
 async function loop() {
   while (!stopping) {
     try { await tick(); }
     catch (err) {
-      log('tick error: ' + (err && err.message ? err.message : String(err)));
-      if (cdp) { try { cdp.client.close(); } catch {} cdp = null; }
+      log('monitor retry: '+link.state);
     }
-    await sleep(cdp?POLL_MS:3000);
+    recordHealth();
+    await sleep(link.delay());
   }
 }
 
 function cleanup() {
-  try { if (cdp) cdp.client.close(); } catch {}
+  link?.reset();
   try {
     if (fs.existsSync(PID_FILE) && Number(fs.readFileSync(PID_FILE, 'utf8')) === process.pid) fs.unlinkSync(PID_FILE);
   } catch {}
@@ -480,21 +444,23 @@ function main() {
   if (fs.existsSync(PID_FILE)) {
     const oldPid = Number(fs.readFileSync(PID_FILE, 'utf8'));
     if (oldPid && oldPid !== process.pid) {
-      try { process.kill(oldPid, 0); process.exit(0); } catch {}
+      if (isMonitorProcess(oldPid)) process.exit(0);
     }
   }
   fs.writeFileSync(PID_FILE, String(process.pid));
   monitor=new Monitor();
+  link=new DesktopLink({discover:findCodexTarget,connect:openMonitorLink,
+    script:()=>uiCode??=buildPanelScript(),version:process.pid,notice:state=>log('desktop: '+state)});
   scanSessions();
   loadThreadIndex();
   process.on('SIGINT', () => { stopping = true; cleanup(); process.exit(0); });
   process.on('SIGTERM', () => { stopping = true; cleanup(); process.exit(0); });
   process.on('exit', cleanup);
-  process.on('uncaughtException', (err) => { log('uncaught: ' + (err && err.stack ? err.stack : String(err))); });
-  process.on('unhandledRejection', (err) => { log('unhandled: ' + String(err)); });
+  process.on('uncaughtException', () => { log('unexpected runtime failure'); link?.reset(); });
+  process.on('unhandledRejection', () => { log('async work failed; awaiting next refresh'); });
   log('started pid=' + process.pid);
   loop();
 }
 
-export { SessionTracker, findCodexTarget, CdpClient };
+export { SessionTracker, findCodexTarget, CdpClient, lookup as lookupSession };
 if (import.meta.main) main();

@@ -44,10 +44,18 @@ export class Monitor {
     const lastService=this.bySession.get(id)?.findLast(r=>r.service && r.account);
     const binding=this.source.boundId??accounts.find(a=>a.isCurrent)?.id;
     const {ordered,pool}=preparePool(accounts,this.source.members,this.source.native,binding,lastService?.account,now);
+    if (this.source.stale) {
+      pool.stale=true;
+      pool.lastSuccess=this.source.lastSuccess;
+    }
     const routed=pool.active;
     const state=publicAccounts(ordered,now,Boolean(request.masked),isList);
     state.apiPool=pool;
-    if (routed) state.account={tierName:'API 服务',tierId:'api'};
+    if (routed) {
+      state.account={tierName:'API 服务',tierId:'api'};
+      const hasData=pool.groups.some(g=>g.hourly!=null || g.weekly!=null);
+      state.quotas.meta={hasOfficialData:hasData,isStale:Boolean(pool.stale||!pool.known),refreshFailed:false};
+    } else if (this.source.stale) state.quotas.meta.isStale=true;
     if (isList) return state;
     const tracker=id?lookup(id):null;
     const title=titles.get(id)||this.conversations.find(c=>c.cascadeId===id)?.title||(id?'Codex · '+id.slice(-8):'未选择会话');
@@ -60,7 +68,7 @@ export class Monitor {
       lastModifiedMs:last||0,lastModifiedTime:last?new Date(last).toISOString():'',contextUsedPct:active.context.usedPct};
     const conversations=id?[catalogItem,...this.conversations.filter(c=>c.cascadeId!==id)]:this.conversations.slice();
     const fresh=accounts.map(a=>a.quota?.updatedAt).filter(Boolean);
-    const info={issue,routed,attributedAt:routed?lastService?.at:0,indexAt:this.source.usage.at(-1)?.ts*1000,count:accounts.length,quotaAt:fresh.length?Math.min(...fresh):0,
+    const info={issue,routed,stale:this.source.stale,lastSuccess:this.source.lastSuccess,attributedAt:routed?lastService?.at:0,indexAt:this.source.usage.at(-1)?.ts*1000,count:accounts.length,quotaAt:fresh.length?Math.min(...fresh):0,
       historyAt:this.rows.at(-1)?.at||0,currentKnown:Boolean(state.account.email),revision:this.revision};
     const runningConversations=this.running.filter(x=>x.cascadeId!==id);
     if (isRunning) runningConversations.unshift({...catalogItem,isMainRunning:true,subagents:[],

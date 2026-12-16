@@ -6,6 +6,8 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {Monitor} from './monitor.mjs';
 import {buildPanelScript} from './panel.mjs';
+import {startStandalone} from './standalone.mjs';
+import {DesktopLink} from './desktop.mjs';
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const out=process.env.MONITOR_QA || path.join(os.tmpdir(),'codex-usage-qa');
@@ -141,6 +143,74 @@ try {
   await frame.locator('#cx-close').click();
   await pump(250);
   assert.equal(await page.locator('#cx-monitor-panel').isVisible(),false);
+  // Simulate an Electron update replacing the titlebar, then all known anchors.
+  const anchor=()=>page.locator('#cx-lite-statusline').getAttribute('data-anchor');
+  assert.equal(await anchor(),'titlebar');
+  await page.evaluate(()=>{
+    document.querySelector('header').remove();
+    document.querySelector('[data-codex-composer-root]').style.marginTop='450px';
+    window.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(await anchor(),'composer');
+  await page.evaluate(()=>{
+    document.querySelector('[data-codex-composer-root]').remove();
+    window.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(await anchor(),'floating');
+  await cap.click();
+  await pump(450);
+  assert.ok(await page.locator('#cx-monitor-panel').isVisible());
+  assert.equal(await frame.locator('.pill-tab').count(),4);
+  await report('floating');
+  await frame.locator('#cx-close').click();
+  // Test real document recreation and iframe deletion with production link logic.
+  const link=new DesktopLink({version:41,discover:async()=>({}),script:()=>script,
+    connect:()=>({
+      ready:()=>true,close:()=>{},identify:async()=>true,
+      poll:()=>page.evaluate(()=>window.__codexUsagePanelV2?.poll()),
+      mount:async(code,stamp)=>{
+        await page.evaluate(code);
+        await page.evaluate(v=>window.__codexUsagePanelV2.version=v,stamp);
+      }
+    })});
+  await page.evaluate(()=>document.querySelector('#cx-monitor-panel').remove());
+  const recovered=await link.poll();
+  assert.equal(recovered.intact,true);
+  assert.equal(recovered.anchor,'floating');
+  await page.reload();
+  const recreated=await link.poll();
+  assert.equal(recreated.intact,true);
+  assert.equal(recreated.anchor,'titlebar');
+  assert.equal(await page.locator('#cx-lite-statusline').count(),1);
+  assert.equal(await page.locator('#cx-monitor-panel').count(),1);
+  assert.equal(link.mounted,2);
+  await page.close();
+  // No Codex page or desktop connection is present for the independent view.
+  monitor.source.updated=now;
+  monitor.source.members=members;
+  monitor.source.refresh=async()=>{};
+  const fallback=await startStandalone({monitor,lookup:()=>null});
+  try {
+    const view=await browser.newPage({viewport:{width:990,height:900}});
+    view.on('pageerror',e=>errors.push(e.message));
+    view.on('console',m=>{if(m.type()==='error')errors.push(m.text().slice(0,150));});
+    await view.goto(fallback.url);
+    const inner=view.frameLocator('#cx-monitor-panel');
+    const group=inner.locator('#app-root .cx-api-toggle:visible');
+    await group.waitFor({timeout:7500});
+    assert.equal(await inner.locator('.pill-tab').count(),4);
+    await group.click();
+    assert.equal(await inner.locator('#app-root .cx-api-children .cockpit-multi-account:visible').count(),5);
+    assert.doesNotMatch(await inner.locator('body').innerText(),/工作账号|额度离线/);
+    assert.match(await view.locator('.wm-ctx-pct').first().textContent(),/--/);
+    await view.screenshot({path:path.join(out,'standalone.png')});
+    assert.equal((await fetch(new URL('/',fallback.url))).status,404);
+    assert.equal((await fetch(fallback.url+'usage',{method:'POST',body:'[]'})).status,404);
+    await view.close();
+  } finally {fallback.stop();}
+  const idle=await startStandalone({monitor,idleMs:40});
+  await new Promise(resolve=>setTimeout(resolve,160));
+  assert.equal(idle.server.listening,false);
   assert.deepEqual(errors,[]);
   console.log('UI artifacts:',out);
 } catch(e) {

@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
+
+import {LastKnown,normalizeQuota,accountList,memberList,binding,millis} from './compat.mjs';
 
 const run = promisify(execFile);
 const root = path.join(os.homedir(), '.cockpit_tools');
@@ -21,32 +23,58 @@ export async function nativePool() {
 }
 
 export function locateCli() {
-  const directories = [];
-  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  for (const drive of new Set([path.parse(local).root, ...'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(d => d + ':/')])) {
-    const base = path.join(drive, path.relative(path.parse(local).root, local));
-    directories.push(path.join(base,'Cockpit Tools'),path.join(base,'Programs','Cockpit Tools'),
-      path.join(drive,'Program Files','Cockpit Tools'));
-  }
+  const local=process.env.LOCALAPPDATA || path.join(os.homedir(),'AppData','Local');
+  const directories=[];
+  try {
+    const ps="[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process -Name 'cockpit-tools' -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }; "+
+      "foreach ($h in 'HKCU:', 'HKLM:') { $k=$h+'\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Cockpit Tools'; "+
+      "$d=(Get-ItemProperty -LiteralPath $k -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation; "+
+      "if ($d) { Join-Path $d.Trim([char]34) 'cockpit-tools.exe' } }; exit 0";
+    const paths=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],
+      {encoding:'utf8',windowsHide:true,timeout:3500,stdio:['ignore','pipe','ignore']});
+    for (const file of paths.split(/\r?\n/)) {
+      if (path.isAbsolute(file) && path.basename(file).toLowerCase()==='cockpit-tools.exe')
+        directories.push(path.dirname(file));
+    }
+  } catch { /* Cockpit may be shut down for an update. */ }
+  for (const dir of [local,path.join(local,'Programs'),process.env.ProgramFiles,process.env['ProgramFiles(x86)']])
+    if (dir) directories.push(path.join(dir,'Cockpit Tools'));
   const candidates = [process.env.COCKPIT_CLI,
     ...directories.flatMap(dir => ['cockpit-cli-bundled.exe','cockpit-cli.exe'].map(file => path.join(dir,file)))];
-  return candidates.find(file => file && path.isAbsolute(file) && fs.existsSync(file));
+  return candidates.find(file => file && path.isAbsolute(file) && fs.statSync(file,{throwIfNoEntry:false})?.isFile());
 }
 
-// Only Cockpit's public, read-only CLI output is consumed. No account files or credentials.
-export function client(file = locateCli()) {
+// Resolve the executable again after a failed invocation or a versioned folder move.
+export function client(file,resolve=locateCli,execute=run) {
+  let current=file,checked=0,failed=false;
+  function locate() {
+    const now=Date.now();
+    if (!file && (now-checked>60000 || ((!current||failed||!fs.existsSync(current)) && now-checked>=2500))) {
+      checked=now;
+      const next=resolve();
+      current=next || (current && fs.existsSync(current)?current:undefined);
+      failed=false;
+    }
+    return current;
+  }
   async function call(...args) {
-    if (!file) throw new Error('missing-cli');
-    const {stdout} = await run(file, [...args,'--json'], {
-      windowsHide:true, timeout:12000, maxBuffer:2**20, encoding:'utf8'
-    });
-    return JSON.parse(stdout.replace(/^\uFEFF/,''));
+    const command=locate();
+    if (!command) throw new Error('missing-cli');
+    try {
+      const {stdout}=await execute(command,[...args,'--json'],{
+        windowsHide:true,timeout:6000,maxBuffer:2**20,encoding:'utf8'
+      });
+      return JSON.parse(stdout.replace(/^\uFEFF/,''));
+    } catch {
+      failed=true;
+      throw new Error('cli-unavailable');
+    }
   }
   return {
-    list: () => call('account','list','codex'),
-    members: () => call('api-service','members'),
-    status: () => call('account','codex-status'),
-    quota: id => call('account','quota','codex',id)
+    list:async()=>accountList(await call('account','list','codex')),
+    members:async()=>memberList(await call('api-service','members')),
+    status:async()=>binding(await call('account','codex-status')),
+    quota:id=>call('account','quota','codex',id)
   };
 }
 
@@ -72,13 +100,32 @@ export function readUsage(dir = root) {
 
 // Only usage columns: no request text, headers, identity payloads or diagnostic bodies.
 export function readServiceUsage(dir = root) {
-  return readDb(path.join(dir,'codex_local_access_logs.sqlite'),
-    'SELECT s.effective_session_id AS id,r.timestamp AS ts,r.account_id AS account,r.model_id AS model,'+
-    'r.input_tokens AS input,r.cached_tokens AS cached,r.output_tokens AS output,'+
-    'r.latency_ms AS latency,r.first_response_ms AS first,r.output_generation_ms AS generation,'+
-    'r.estimated_cost_usd AS cost FROM request_logs r JOIN request_session_lookup s USING(request_id) '+
-    'WHERE r.http_status BETWEEN 200 AND 299 AND r.input_tokens IS NOT NULL AND r.output_tokens IS NOT NULL '+
-    'AND length(s.effective_session_id)=36 ORDER BY r.timestamp');
+  const file=path.join(dir,'codex_local_access_logs.sqlite');
+  const db=new DatabaseSync(file,{readOnly:true,timeout:250});
+  try {
+    db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;');
+    const fields=new Set(db.prepare('PRAGMA table_info(request_logs)').all().map(r=>r.name));
+    // Resolve only a fixed list of non-sensitive, semantically equivalent columns.
+    // An optional metric disappearing must not invalidate all successful calls.
+    const column=(names,required=false)=>{
+      const name=names.find(k=>fields.has(k));
+      if (name) return 'r.'+name;
+      if (required) throw new Error('missing-required-usage-field');
+      return 'NULL';
+    };
+    const ts=column(['timestamp','timestamp_ms'],true);
+    const sid=column(['effective_session_id','session_id']);
+    const join=sid==='NULL'?' JOIN request_session_lookup s USING(request_id) ':' ';
+    const key=sid==='NULL'?'s.effective_session_id':sid;
+    const model=column(['model_id','model','upstream_model']);
+    const sql='SELECT '+key+' AS id,'+ts+' AS ts,'+column(['account_id'])+' AS account,'+model+' AS model,'+
+      'r.input_tokens AS input,'+column(['cached_tokens','cached_input_tokens'],true)+' AS cached,r.output_tokens AS output,'+
+      column(['latency_ms','duration_ms'])+' AS latency,'+column(['first_response_ms','ttft_ms'])+' AS first,'+
+      column(['output_generation_ms'])+' AS generation,'+column(['estimated_cost_usd'])+' AS cost FROM request_logs r'+join+
+      'WHERE r.http_status BETWEEN 200 AND 299 AND r.input_tokens IS NOT NULL AND r.output_tokens IS NOT NULL '+
+      'AND length('+key+')=36 ORDER BY '+ts;
+    return db.prepare(sql).all();
+  } finally { db.close(); }
 }
 
 function signature(name) {
@@ -98,9 +145,7 @@ export function readHistory(dir = root) {
 function percent(n) {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
 }
-function ms(n) {
-  return Number.isFinite(n) && n > 0 && n < 8.64e15 ? Math.round(n < 1e12 ? n*1000 : n) : 0;
-}
+const ms=millis;
 
 export function poolFromQuota(quota,now) {
   const pool = {poolKey:'Codex',poolLabel:'Codex',family:'Codex',has5h:false,hasWeekly:false};
@@ -139,14 +184,7 @@ export async function readAccounts(cli = client(),history = readHistory,statusPr
     while (next < accounts.length) {
       const acc=accounts[next++];
       try {
-        const result=await cli.quota(acc.id);
-        if (result.accountId && result.accountId !== acc.id) continue;
-        const q=result.quota;
-        acc.quota={status:q.status,updatedAt:ms(q.updatedAt),data:{}};
-        for (const k of ['weekly','hourly']) {
-          const v=q.data?.[k];
-          if (v) acc.quota.data[k]={remainingPercent:percent(v.remainingPercent),resetAt:ms(v.resetAt)};
-        }
+        acc.quota=normalizeQuota(await cli.quota(acc.id),acc.id);
       } catch { /* isolated failure: keep the row, never substitute another account */ }
     }
   }
@@ -192,7 +230,13 @@ export function publicAccounts(accounts,now=Date.now(),masked=false,includeHisto
 }
 
 export class CockpitData {
-  constructor(cli=client()) {
+  constructor(cli=client(),options={}) {
+    this.history=options.history||readHistory;
+    this.nativeRead=options.native||nativePool;
+    this.now=options.now||Date.now;
+    this.memory=new LastKnown();
+    this.lastSuccess=0;
+    this.stale=false;
     this.cli=cli;
     this.accounts=[];
     this.members=null;
@@ -212,9 +256,11 @@ export class CockpitData {
       try {
         this.serviceUsage=readServiceUsage();
         this.serviceSignature=serviceSig;
+        this.serviceMissing=false;
         this.revision++;
       } catch {
-        if (!this.serviceUsage.length) this.serviceSignature=serviceSig;
+        this.serviceMissing=true;
+        this.serviceSignature='';
       }
     }
     const indexSig=signature('codex_session_usage');
@@ -224,47 +270,61 @@ export class CockpitData {
         this.indexSignature=indexSig;
         this.indexMissing=false;
         this.revision++;
-      } catch { this.indexMissing=true; }
+      } catch { this.indexMissing=true;this.indexSignature=''; }
     }
   }
   async refresh(force=false) {
     this.updateUsage(force);
     if (this.loading) return this.loading;
-    if (Date.now()-this.updated<(force?2500:15000)) return;
-    this.loading=(async()=>{
-      const issues=[];
-      try {
-        const status=this.cli.status().catch(()=>null);
-        const [accounts,members,binding]=await Promise.all([readAccounts(this.cli,readHistory,status),
-          this.cli.members().catch(()=>null),status]);
-        this.accounts=accounts;
-        const changed=JSON.stringify(this.members)!==JSON.stringify(members);
-        this.members=Array.isArray(members)?members:null;
-        this.boundId=binding?.boundAccountId||null;
-        if (changed || !this.members?.length) this.native=null;
-        if (this.members?.length) {
-          const token=this.members;
-          void nativePool().then(value=>{
-            if (token===this.members && JSON.stringify(value)!==JSON.stringify(this.native)) {
-              this.native=value;
-              this.revision++;
-            }
-          });
-        }
-        if (!this.accounts.length) issues.push('Cockpit 暂无 Codex 账号');
-        else if (!this.accounts.some(a=>a.isCurrent || a.service)) issues.push('未识别当前账号');
-      } catch {
-        this.accounts=[];
-        this.members=null;
-        this.boundId=null;
-        this.native=null;
-        issues.push('无法读取 Cockpit CLI');
-      }
-      if (this.indexMissing) issues.push('用量索引暂不可用');
-      this.updated=Date.now();
-      this.issue=issues.join(' · ');
-      this.revision++;
-    })().finally(()=>{ this.loading=null; });
+    const interval=force?2500:this.stale?5000:15000;
+    if (this.updated && this.now()-this.updated<interval) return;
+    this.loading=this.refreshAccounts().finally(()=>{this.loading=null;});
     return this.loading;
+  }
+  async refreshAccounts() {
+    const issues=[];
+    const status=this.cli.status().catch(()=>undefined);
+    const [rows,members,active]=await Promise.all([
+      readAccounts(this.cli,this.history,status).catch(()=>undefined),
+      this.cli.members().catch(()=>undefined),status
+    ]);
+    const now=this.now();
+    const list=this.memory.read('accounts',rows,now);
+    const modes=this.memory.read('mode',active,now);
+    const group=this.memory.read('members',members,now);
+    this.boundId=modes.data?.boundAccountId??null;
+    this.accounts=(list.data||[]).map(a=>{
+      const q=this.memory.read('quota:'+a.id,list.stale?undefined:a.quota,now);
+      return {...a,quota:q.data,stale:q.stale,isCurrent:a.id===this.boundId,service:this.boundId==='__api_service__'};
+    });
+    this.memory.prune(new Set(this.accounts.map(a=>a.id)),now);
+    this.stale=list.stale || modes.stale || group.stale || this.accounts.some(a=>a.stale);
+    if (this.stale) {
+      if (list.stale) issues.push(list.data?'Cockpit 重连中 · 上次快照':'Cockpit 不可用 · 正在重试');
+      else if (modes.stale) issues.push(modes.data?'模式为上次快照':'当前模式未知');
+      else if (group.stale) issues.push(group.data?'API 绑定为上次快照':'API 绑定暂不可用');
+      else issues.push('部分额度未更新');
+    } else {
+      this.lastSuccess=now;
+      if (!this.accounts.length) issues.push('Cockpit 暂无 Codex 账号');
+      else if (!this.accounts.some(a=>a.isCurrent||a.service)) issues.push('未识别当前账号');
+    }
+    const changed=JSON.stringify(this.members)!==JSON.stringify(group.data);
+    this.members=group.data??null;
+    if (this.stale || changed || !this.members?.length) this.native=null;
+    if (!this.stale && this.members?.length) {
+      const token=this.members;
+      void this.nativeRead().catch(()=>null).then(value=>{
+        if (token===this.members && !this.stale && JSON.stringify(value)!==JSON.stringify(this.native)) {
+          this.native=value;
+          this.revision++;
+        }
+      });
+    }
+    if (this.indexMissing) issues.push('用量索引暂不可用');
+    if (this.serviceMissing && this.boundId==='__api_service__') issues.push('API 明细暂不可用');
+    this.issue=issues.join(' · ');
+    this.updated=now;
+    this.revision++;
   }
 }

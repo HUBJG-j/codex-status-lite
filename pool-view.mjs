@@ -116,7 +116,8 @@ export function arrangePool(parent,list,rows,pool,patch,original) {
     if (pool.missing) parts.push('缺失 '+pool.missing);
   }
   if (pool.paused) parts.push('已暂停 '+pool.paused);
-  meta.textContent=parts.join(' · ')+'  ·  '+(pool.official?'Cockpit':'Cockpit 缓存');
+  const snapshot=pool.lastSuccess?new Date(pool.lastSuccess).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
+  meta.textContent=parts.join(' · ')+'  ·  '+(pool.stale?'重连中 · 上次快照 '+snapshot:pool.official?'Cockpit':'Cockpit 缓存');
   note.textContent=pool.missing?'有 '+pool.missing+' 个绑定账号未在 Codex 清单中找到。':
     !pool.official && pool.groups.some(g=>g.incomplete)?'仅合计有数据且未暂停的窗口。':'';
   note.hidden=!note.textContent;

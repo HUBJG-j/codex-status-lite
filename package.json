@@ -1,12 +1,14 @@
 {
   "name": "codex-status-lite",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Codex adapter for Usage Monitor with read-only Cockpit Tools quotas and usage.",
   "scripts": {
     "start": "node daemon.mjs",
     "test": "node test.mjs",
-    "test:ui": "node smoke.mjs"
+    "test:ui": "node smoke.mjs",
+    "panel": "node standalone.mjs",
+    "status": "node status.mjs"
   }
 }

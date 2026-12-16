@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './update-test.mjs';
 import {mkdtempSync,writeFileSync,appendFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -103,7 +104,16 @@ try {
   db.prepare('INSERT INTO request_session_lookup VALUES(1,?)').run(uid);
   db.prepare('INSERT INTO request_logs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(1,now-310000,'opaqueA','model1',100,30,80,3000,1000,2000,0.013,200);
   db.close();
-  const service=normalizeUsage(readServiceUsage(tmp));
+  const originalService=readServiceUsage(tmp);
+  const service=normalizeUsage(originalService);
+  const migrated=new DatabaseSync(path.join(tmp,'codex_local_access_logs.sqlite'));
+  migrated.exec('ALTER TABLE request_logs RENAME COLUMN timestamp TO timestamp_ms; ALTER TABLE request_logs RENAME COLUMN first_response_ms TO ttft_ms; ALTER TABLE request_logs DROP COLUMN estimated_cost_usd; ALTER TABLE request_logs DROP COLUMN output_generation_ms;');
+  migrated.close();
+  const afterUpdate=normalizeUsage(readServiceUsage(tmp));
+  assert.equal(afterUpdate.length,1);
+  assert.equal(afterUpdate[0].ttft,1);
+  assert.equal(afterUpdate[0].cost,undefined);
+  assert.equal(afterUpdate[0].streamTps,undefined);
   const calls=combineUsage([{...rows.at(-1),id:uid}],service);
   assert.equal(calls.length,1);
   assert.equal(calls[0].tps,10);
@@ -113,7 +123,7 @@ try {
   assert.equal(combineUsage(rows,service).length,4);
   assert.equal(mergeSession(calls,[{...calls[0],at:now-300000}]).length,1);
   assert.equal(mergeSession(calls,[{...calls[0],at:now-300000},{...calls[0],at:now-293000}]).length,2);
-  const routed=new Monitor({accounts,members:bindings,native,boundId:'__api_service__',usage:source,serviceUsage:readServiceUsage(tmp),revision:1});
+  const routed=new Monitor({accounts,members:bindings,native,boundId:'__api_service__',usage:source,serviceUsage:originalService,revision:1});
   const displayed=routed.respond({kind:'telemetry',open:true,full:true,masked:true},uid,new Map(),()=>null,now);
   assert.equal(displayed.apiPool.groups[0].weekly,142);
   assert.equal(displayed.activeConversation.latestTtftSec,1);
