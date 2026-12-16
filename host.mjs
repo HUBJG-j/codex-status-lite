@@ -199,8 +199,14 @@ export function mountMonitor(runUI,connect,css,defaults,displayKeys,arrange) {
           const time=ms=>ms?new Date(ms).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
           accounts.textContent='Cockpit · '+info.count+' 账号';
           const times='额度 '+time(info.quotaAt)+'  ·  用量 '+time(info.historyAt);
-          status.textContent=info.issue||times;
-          status.style.color=info.issue?'#c47719':'';
+          const recent=info.switchRefresh;
+          const switchMessage=recent && Date.now()-recent.at<30000 ? ({
+            refreshed:'已刷新切入账号额度', 'fresh-cache':'切入账号额度已是最新',
+            refreshing:'正在刷新切入账号额度', failed:'切入账号刷新失败 · 暂用缓存',
+            coalesced:'切换频繁 · 已合并刷新'
+          })[recent.state] : '';
+          status.textContent=info.issue||switchMessage||times;
+          status.style.color=info.issue||(switchMessage&&recent?.state==='failed')?'#c47719':'';
           host.dataset.source=info.issue?'degraded':'ok';
           host.title=info.issue||'用量与速度监控';
           status.title=(standalone?'独立模式 · 默认显示 Cockpit 最近记录的会话。\n':'')+(info.issue?info.issue+' · 最近成功 '+time(info.lastSuccess)+'\n':'')+times+'\nCockpit 会话索引 '+time(info.indexAt)+'；同时合并 API 服务请求并去重。\n速度为输出量 ÷ 耗时，首响应与估算费用来自 Cockpit，不是订阅账单。缺失显示 —。';

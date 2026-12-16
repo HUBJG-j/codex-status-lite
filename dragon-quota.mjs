@@ -10,7 +10,21 @@ const pending=()=>({limitId:'cockpit-api',planType:'API · 等待同步',primary
 
 export function choosePetQuota(original,snapshot,now,formatCountdown) {
   if (!snapshot || snapshot.schema!==1) return original;
-  if (snapshot.mode==='direct') return original;
+  if (snapshot.mode==='direct') {
+    if (!snapshot.switchedAt || (original?.fetchedAtMs>=snapshot.switchedAt &&
+        original.fetchedAtMs>=snapshot.measuredAt)) return original;
+    const expired=!Number.isFinite(snapshot.at)||snapshot.at>now+5000||now-snapshot.at>60000;
+    const direct=(w,windowMinutes)=>{
+      if (expired || !Number.isFinite(w?.remaining) || w.remaining<0 || w.remaining>100 ||
+          (w.nextResetAt && w.nextResetAt<=now)) return null;
+      return {remainPct:w.remaining,usedPct:+(100-w.remaining).toFixed(2),windowMinutes,
+        resetsAtMs:w.nextResetAt||0,resetCountdown:w.nextResetAt?formatCountdown(w.nextResetAt,now):'待更新'};
+    };
+    const primary=direct(snapshot.hourly,300),secondary=direct(snapshot.weekly,10080);
+    const stale=snapshot.stale || expired || snapshot.measuredAt<snapshot.switchedAt-30000;
+    return {limitId:'codex',pool:false,planType:!primary&&!secondary?'直连 · 等待同步':stale?'直连 · 缓存':'直连',
+      primary,secondary,credits:null,fetchedAtMs:snapshot.measuredAt||0,stale};
+  }
   if (snapshot.mode!=='api') return pending();
   if (!Number.isFinite(snapshot.at)||snapshot.at>now+5000||now-snapshot.at>60000 ||
       !Number.isInteger(snapshot.count)||snapshot.count<1||snapshot.count>10000) return pending();

@@ -15,6 +15,18 @@ export function displaySnapshot(source,now=Date.now()) {
   const mode=source.boundId==='__api_service__'?'api':
     source.boundId && source.accounts.some(a=>a.id===source.boundId)?'direct':'unknown';
   const base={schema:1,mode,at:now,stale:Boolean(source.stale),lastSuccess:source.lastSuccess||0};
+  if (mode==='direct' && source.switches?.directSince) {
+    // The latest rollout may still belong to the previous account. Share just
+    // the selected balance until the pet sees a newer official record.
+    const q=source.accounts.find(a=>a.id===source.boundId)?.quota;
+    const window=key=>{
+      const w=q?.status==='available'?q.data?.[key]:null;
+      if (!w || (w.resetAt && w.resetAt<=now) || !Number.isFinite(w.remainingPercent)) return null;
+      return {remaining:w.remainingPercent,nextResetAt:w.resetAt||0};
+    };
+    return {...base,switchedAt:source.switches.directSince,measuredAt:q?.updatedAt||0,
+      hourly:window('hourly'),weekly:window('weekly')};
+  }
   if (mode!=='api') return base;
   const {pool,ordered}=preparePool(source.accounts,source.members,source.native,source.boundId,null,now);
   const members=ordered.filter(a=>a.member && !a.member.paused && a.quota?.status==='available');

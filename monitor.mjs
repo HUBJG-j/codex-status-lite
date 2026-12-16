@@ -68,7 +68,7 @@ export class Monitor {
       lastModifiedMs:last||0,lastModifiedTime:last?new Date(last).toISOString():'',contextUsedPct:active.context.usedPct};
     const conversations=id?[catalogItem,...this.conversations.filter(c=>c.cascadeId!==id)]:this.conversations.slice();
     const fresh=accounts.map(a=>a.quota?.updatedAt).filter(Boolean);
-    const info={issue,routed,stale:this.source.stale,lastSuccess:this.source.lastSuccess,attributedAt:routed?lastService?.at:0,indexAt:this.source.usage.at(-1)?.ts*1000,count:accounts.length,quotaAt:fresh.length?Math.min(...fresh):0,
+    const info={issue,routed,switchRefresh:this.source.switches?.last,stale:this.source.stale,lastSuccess:this.source.lastSuccess,attributedAt:routed?lastService?.at:0,indexAt:this.source.usage.at(-1)?.ts*1000,count:accounts.length,quotaAt:fresh.length?Math.min(...fresh):0,
       historyAt:this.rows.at(-1)?.at||0,currentKnown:Boolean(state.account.email),revision:this.revision};
     const runningConversations=this.running.filter(x=>x.cascadeId!==id);
     if (isRunning) runningConversations.unshift({...catalogItem,isMainRunning:true,subagents:[],

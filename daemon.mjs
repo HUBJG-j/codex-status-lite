@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import {DisplayPublisher} from './dragon-bridge.mjs';
 import { Monitor } from './monitor.mjs';
+import {CockpitData} from './cockpit.mjs';
 import { buildPanelScript } from './panel.mjs';
 import path from 'node:path';
 import os from 'node:os';
@@ -65,9 +66,10 @@ function recordHealth() {
   if (!link || !monitor) return;
   const now=Date.now();
   const source=monitor.source;
-  const flag=[link.state,link.anchor,source.issue,link.mounted,source.accounts.length,source.members?.length].join('|');
+  const flag=[link.state,link.anchor,source.issue,link.mounted,source.accounts.length,source.members?.length,source.switches?.last?.at,source.switches?.last?.state].join('|');
   if (flag===previousHealth && now-lastHealthAt<30000) return;
   const health={time:new Date(now).toISOString(),pid:process.pid,state:link.state,anchor:link.anchor,
+    switchRefresh:source.switches?.report,
     mounts:link.mounted,failures:link.failures,localRefresh:source.gate?.reason,cockpit:source.issue||(!source.updated?'waiting':'ok'),
     accounts:source.accounts.length,members:source.members?.length??null,
     lastSuccess:source.lastSuccess?new Date(source.lastSuccess).toISOString():null};
@@ -429,8 +431,8 @@ async function loop() {
     catch (err) {
       log('monitor retry: '+link.state);
     }
-    // Keep local display data alive through a desktop reload. Never send a
-    // refresh request to the provider, including when the desktop is absent.
+    // Keep detecting confirmed binding changes while Codex restarts; no
+    // second switch observer is created by the independent panel or pet.
     if (!link.current) void monitor.refresh();
     try { publisher.publish(monitor.source); } catch { log('display handoff unavailable'); }
     recordHealth();
@@ -454,7 +456,7 @@ function main() {
     }
   }
   fs.writeFileSync(PID_FILE, String(process.pid));
-  monitor=new Monitor();
+  monitor=new Monitor(new CockpitData(undefined,{refreshOnSwitch:true}));
   link=new DesktopLink({discover:findCodexTarget,connect:openMonitorLink,
     script:()=>uiCode??=buildPanelScript(),version:process.pid,notice:state=>log('desktop: '+state)});
   scanSessions();

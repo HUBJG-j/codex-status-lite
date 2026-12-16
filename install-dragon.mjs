@@ -95,8 +95,55 @@ async function restart(info) {
   console.log('Resumed pet, pid='+p.pid+', follow='+started.follow);
 }
 
+// Update only the quota adapter on an existing installation. The WPF binary
+// and the original rollback manifest remain untouched.
+const priorHelper='539d78a52d603c929173fb7410c25700d6c5a8d3eb6b1256aeba1ae927e6d111';
+async function changeHelper(action) {
+  const restoring=action.endsWith('restore-helper');
+  const checking=action.startsWith('--check-');
+  const base=path.join(src,'dragon-quota.mjs');
+  const current=restoring?digest(base):priorHelper;
+  const backup=restoring?path.resolve(process.argv[3]||''):path.join(state,'dragon-helper-'+Date.now());
+  if (restoring && (path.dirname(backup)!==state || !/^dragon-helper-\d+$/.test(path.basename(backup)) ||
+      fs.lstatSync(backup).isSymbolicLink())) throw Error('Unexpected helper backup path');
+  const stage=fs.mkdtempSync(path.join(state,'pet-helper-check-'));
+  try {
+    for (const [key,root] of Object.entries(roots)) {
+      if (digest(path.join(root,moduleFile))!==current) throw Error('Unexpected pet adapter version');
+      if (restoring && digest(path.join(backup,key,moduleFile))!==priorHelper) throw Error('Unexpected backup version');
+    }
+    const replacement=restoring?path.join(backup,'live',moduleFile):base;
+    copy(replacement,path.join(stage,moduleFile));
+    copyTo(stage,live,files);
+    check(stage);
+    if (digest(path.join(stage,moduleFile))!==digest(replacement)) throw Error('Staged helper mismatch');
+    if (checking) return;
+    for (const [key,root] of Object.entries(roots)) {
+      if (!restoring) copyTo(path.join(backup,key),root,[moduleFile]);
+      copyTo(path.join(stage,'rollback',key),root,[moduleFile]);
+    }
+    console.log('Pet quota helper backup: '+backup);
+    const info=running();
+    if (info) {
+      process.kill(info.pid);
+      await sleep(900);
+      if (running()) throw Error('Another pet is running');
+    }
+    try {
+      for (const root of Object.values(roots)) copy(replacement,path.join(root,moduleFile));
+      await restart(info);
+    } catch (e) {
+      for (const [key,root] of Object.entries(roots)) copyTo(root,path.join(stage,'rollback',key),[moduleFile]);
+      if (info && !running()) await restart(info);
+      throw e;
+    }
+    console.log('Verified quota helper SHA256 '+digest(replacement));
+  } finally {fs.rmSync(stage,{recursive:true,force:true});}
+}
+
 async function main() {
   const mode=process.argv[2]||'--check';
+  if (['--update-helper','--restore-helper','--check-update-helper','--check-restore-helper'].includes(mode)) return changeHelper(mode);
   const restore=['--check-restore','--restore'].includes(mode);
   if (!restore && !['--check','--apply'].includes(mode)) throw Error('Unexpected action');
   fs.mkdirSync(state,{recursive:true});

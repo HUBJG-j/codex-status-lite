@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 
 import {RefreshGate} from './refresh-gate.mjs';
+import {SwitchRefresh} from './switch-refresh.mjs';
 import {LastKnown,normalizeQuota,accountList,memberList,binding,millis} from './compat.mjs';
 
 const run = promisify(execFile);
@@ -63,7 +64,7 @@ export function client(file,resolve=locateCli,execute=run) {
     if (!command) throw new Error('missing-cli');
     try {
       const {stdout}=await execute(command,[...args,'--json'],{
-        windowsHide:true,timeout:6000,maxBuffer:2**20,encoding:'utf8'
+        windowsHide:true,timeout:args.includes('--refresh')?20000:6000,maxBuffer:2**20,encoding:'utf8'
       });
       return JSON.parse(stdout.replace(/^\uFEFF/,''));
     } catch {
@@ -75,7 +76,8 @@ export function client(file,resolve=locateCli,execute=run) {
     list:async()=>accountList(await call('account','list','codex')),
     members:async()=>memberList(await call('api-service','members')),
     status:async()=>binding(await call('account','codex-status')),
-    quota:id=>call('account','quota','codex',id)
+    quota:id=>call('account','quota','codex',id),
+    refreshQuota:id=>call('account','quota','codex',id,'--refresh')
   };
 }
 
@@ -238,6 +240,7 @@ export class CockpitData {
     this.memory=new LastKnown();
     this.lastSuccess=0;
     this.gate=new RefreshGate();
+    this.switches=options.refreshOnSwitch?new SwitchRefresh({now:this.now}):null;
     this.activity=options.activity||(()=>[signature('codex-quota-history-v1'),signature('codex_accounts'),
       this.serviceUsage.at(-1)?.ts||0].join('|'));
     this.stale=false;
@@ -282,17 +285,33 @@ export class CockpitData {
     if (this.loading) return this.loading;
     const now=this.now();
     this.gate.observe(this.activity(),now);
-    if (!this.gate.due(now,this.updated,{force,stale:this.stale})) return;
-    this.loading=this.refreshAccounts().finally(()=>{this.loading=null;});
+    const due=this.gate.due(now,this.updated,{force,stale:this.stale});
+    if (!due && (!this.switches || now<this.switches.nextProbe)) return;
+    if (this.switches) this.switches.nextProbe=now+3500;
+    // A binding change does not always touch either Cockpit SQLite database.
+    // This extra probe is local and does not fetch quota or call a provider.
+    this.loading=(async()=>{
+      const status=this.cli.status().catch(()=>undefined);
+      if (!due) {
+        const next=(await status)?.boundAccountId;
+        if (!next || next===this.boundId) return;
+        this.gate.reason='binding-change';
+      }
+      await this.refreshAccounts(status);
+    })().finally(()=>{this.loading=null;});
     return this.loading;
   }
-  async refreshAccounts() {
+  async refreshAccounts(status) {
     const issues=[];
-    const status=this.cli.status().catch(()=>undefined);
     const [rows,members,active]=await Promise.all([
       readAccounts(this.cli,this.history,status).catch(()=>undefined),
       this.cli.members().catch(()=>undefined),status
     ]);
+    const before=this.switches?.events;
+    const refreshed=this.switches && await this.switches.sync(this.cli,rows,members,
+      active?.boundAccountId,this.serviceMissing?[]:this.serviceUsage);
+    if (this.switches && before!==this.switches.events) this.gate.reason='account-switch';
+    if (refreshed) this.native=null;
     const now=this.now();
     const list=this.memory.read('accounts',rows,now);
     const modes=this.memory.read('mode',active,now);

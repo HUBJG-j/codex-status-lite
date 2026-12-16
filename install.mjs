@@ -34,6 +34,7 @@ function bundleAt(dir) {
   const names=pkg.version.startsWith('1.')?files:[...files,...(pkg.version==='2.0.0'?modules.slice(0,5):modules),...refFiles];
   if (!/^(1\.|2\.[01]\.)/.test(pkg.version)) names.push(...resilient,...launchers);
   if (!/^(1\.|2\.[012]\.)/.test(pkg.version)) names.push(...display);
+  if (!/^(1\.|2\.[0123]\.)/.test(pkg.version)) names.push('switch-refresh.mjs');
   for(const name of names) {
     const st=fs.lstatSync(path.join(dir,name));
     if (!st.isFile()||!st.size) throw new Error('Missing '+name);
@@ -43,7 +44,7 @@ function bundleAt(dir) {
 function stage(dir) {
   const assets=referenceAssets();
   new Function(buildPanelScript(assets,{})); // parse only: never execute the UI in Node
-  copyChecked(src,dir,[...files.slice(0,4),...modules,...resilient,...display]);
+  copyChecked(src,dir,[...files.slice(0,4),...modules,...resilient,...display,'switch-refresh.mjs']);
   fs.mkdirSync(path.join(dir,'reference'),{recursive:true});
   for(const [name,data] of Object.entries(assets)) fs.writeFileSync(path.join(dir,'reference',name),data);
   const quote=s=>'Chr(34) & "'+s.replaceAll('"','""')+'" & Chr(34)';
