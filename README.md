@@ -9,7 +9,7 @@
 ## 快速安装
 
 1. 准备 **Windows 10/11 x64**、[Node.js](https://nodejs.org/zh-cn/download) **24.2+** 和 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/releases)。在 Cockpit 确认能看到自己的 Codex 账号与额度。桌面顶栏还需使用 Cockpit 已启用的桌面集成启动 [Codex](https://openai.com/codex/)。
-2. 在 [Release](https://github.com/HUBJG-j/codex-status-lite/releases/latest) 的 **Assets** 中下载 `codex-status-lite-v2.8.1-windows.zip`，完整解压到可写目录。不要直接在压缩包内运行。
+2. 在 [Release](https://github.com/HUBJG-j/codex-status-lite/releases/latest) 的 **Assets** 中下载 `codex-status-lite-v2.8.2-windows.zip`，完整解压到可写目录。不要直接在压缩包内运行。
 3. 双击 **`Install.cmd`**，读完提示按 `Y`。它会装配界面、执行自检、安装到当前用户目录并设置登录自启。不需要 Git、Python、npm install 或 Antigravity。
 4. 找到 Codex 顶栏的速度胶囊。看不到时，运行安装目录里的 `Monitor Status.vbs`；或者打开 `Open Monitor.vbs` 独立查看。
 

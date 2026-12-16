@@ -1,14 +1,14 @@
 @echo off
 setlocal
-chcp 65001 >nul
 pushd "%~dp0" || exit /b 1
 where node.exe >nul 2>nul
 if errorlevel 1 goto no_node
 echo Codex Status Lite for Windows
-echo 此操作会准备界面资源，安装到当前用户目录，并设置登录自启。
-echo 首次装配需要从 GitHub 下载上游界面，或将原版 usage-monitor.zip 放在本目录。
-echo 监控器需要 Cockpit Tools；检测到账号切换时可能向 Cockpit 请求更新额度。
-choice /C YN /N /M "确认安装？[Y/N] "
+echo Setup prepares the UI and registers a per-user sign-in startup entry.
+echo The UI comes from GitHub or a local official usage-monitor.zip.
+echo Cockpit Tools is required. Account switches may trigger a quota query.
+echo See INSTALL.md for the full guide in Chinese.
+choice.exe /C YN /N /M "Install now? [Y/N] "
 if errorlevel 2 goto cancel
 if errorlevel 1 goto install
 goto cancel
@@ -17,11 +17,11 @@ node.exe setup.mjs --install
 set "rc=%errorlevel%"
 goto done
 :no_node
-echo 请先安装 Node.js 24.2 或更高版本，然后重新打开安装程序。
+echo Install Node.js 24.2 or newer and run this file again.
 set "rc=1"
 goto done
 :cancel
-echo 已取消，未执行安装。
+echo Cancelled. No installation was started.
 set "rc=0"
 :done
 popd

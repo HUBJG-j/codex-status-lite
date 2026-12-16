@@ -1,6 +1,6 @@
-# Windows 装配与安装教程 · v2.8.1
+# Windows 装配与安装教程 · v2.8.2
 
-[项目首页](README.md) · [下载本版](https://github.com/HUBJG-j/codex-status-lite/releases/tag/v2.8.1)
+[项目首页](README.md) · [下载本版](https://github.com/HUBJG-j/codex-status-lite/releases/tag/v2.8.2)
 
 ## 1. 准备环境
 
@@ -17,21 +17,21 @@
 
 ## 2. 下载与校验
 
-打开 [Release](https://github.com/HUBJG-j/codex-status-lite/releases/tag/v2.8.1)，在 **Assets** 下载：
+打开 [Release](https://github.com/HUBJG-j/codex-status-lite/releases/tag/v2.8.2)，在 **Assets** 下载：
 
-- `codex-status-lite-v2.8.1-windows.zip`：可安装的 Windows 发布包。
+- `codex-status-lite-v2.8.2-windows.zip`：可安装的 Windows 发布包。
 - `SHA256SUMS.txt`：上述 ZIP 的校验值。GitHub 自动生成的 `Source code` 是源码归档，哈希不同。
 
 在下载目录打开 PowerShell：
 
 ```powershell
-$zip = '.\codex-status-lite-v2.8.1-windows.zip'
+$zip = '.\codex-status-lite-v2.8.2-windows.zip'
 $expected = ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
     throw '校验不一致，请重新下载'
 }
 Expand-Archive -LiteralPath $zip -DestinationPath .\codex-monitor
-Set-Location .\codex-monitor\codex-status-lite-v2.8.1-windows
+Set-Location .\codex-monitor\codex-status-lite-v2.8.2-windows
 ```
 
 也可以右键 ZIP 选「全部解压」。进入包含 `Install.cmd`、`setup.mjs` 和 `package.json` 的可写目录。下文命令都在这里执行。不要直接在压缩包里运行。

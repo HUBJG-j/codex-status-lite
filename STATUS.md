@@ -1,4 +1,4 @@
-# Codex 用量与速度监控 2.8.1
+# Codex 用量与速度监控 2.8.2
 
 - 公开装配：Install.cmd 或 node setup.mjs --check / --install；上游 v1.6.4 ZIP 校验、离线 --zip、打包白名单详见 INSTALL.md 和 build-release.mjs。
 - 使用已校验的 usage-monitor 1.6.4 前端；顶栏胶囊可悬停、点击或右键。四个视图提供监控、用量、调用和显示设置。
